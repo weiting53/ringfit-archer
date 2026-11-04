@@ -677,17 +677,45 @@ P.ringFlex = new THREE.Group(); P.bow.add(P.ringFlex);
 const ringMat = new THREE.MeshStandardMaterial({ color: 0xc9c6c0, roughness: 0.5, metalness: 0.1 });
 const gripMat = new THREE.MeshStandardMaterial({ color: 0x232325, roughness: 0.9 });
 const jcMat = new THREE.MeshStandardMaterial({ color: 0xe8202a, roughness: 0.4, emissive: 0x400000 });
-const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(RING_R, 0.045, 10, 40), ringMat);
-ringMesh.rotation.y = Math.PI / 2; P.ringFlex.add(ringMesh);
-const ringInner = new THREE.Mesh(new THREE.TorusGeometry(RING_R - 0.04, 0.02, 6, 40), gripMat);
-ringInner.rotation.y = Math.PI / 2; P.ringFlex.add(ringInner);
-for (const z of [-RING_R, RING_R]) { // 前後兩個軟握把
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.3, 12), gripMat);
-  grip.position.z = z; P.ringFlex.add(grip);
+// 環身做成扁平的環帶（像真的健身環），外圈淺灰、內側一圈深灰
+function bandGeo(r0, r1, depth) {
+  const sh = new THREE.Shape(); sh.absarc(0, 0, r1, 0, Math.PI * 2, false);
+  const hole = new THREE.Path(); hole.absarc(0, 0, r0, 0, Math.PI * 2, true); sh.holes.push(hole);
+  const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 2, curveSegments: 48 });
+  g.translate(0, 0, -depth / 2); g.rotateY(Math.PI / 2); return g;
 }
-P.ringFlex.add(box(0.07, 0.05, 0.24, jcMat, 0, RING_R + 0.05, 0)); // 頂端的 Joy-Con
+const ringMesh = new THREE.Mesh(bandGeo(RING_R - 0.035, RING_R + 0.03, 0.1), ringMat); P.ringFlex.add(ringMesh);
+const ringInner = new THREE.Mesh(bandGeo(RING_R - 0.05, RING_R - 0.03, 0.06), gripMat); P.ringFlex.add(ringInner);
+const padMat = new THREE.MeshStandardMaterial({ map: canvasTex(64, 64, g => { g.fillStyle = '#202024'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#34343a'; for (let i = 0; i < 64; i += 8) g.fillRect(0, i, 64, 3); }), roughness: 0.95 });
+for (const z of [-RING_R, RING_R]) { // 前後兩個軟握把：圓角泡棉墊＋固定環
+  const grip = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.2, 4, 12), padMat);
+  grip.position.z = z; P.ringFlex.add(grip);
+  for (const y of [-0.13, 0.13]) { const c = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.092, 0.025, 14), ringMat); c.position.set(0, y, z); P.ringFlex.add(c); }
+}
+{ // 頂端插著的紅色 Joy-Con：底座、搖桿、按鈕
+  const jc = new THREE.Group(); jc.position.y = RING_R + 0.06; P.ringFlex.add(jc);
+  jc.add(box(0.11, 0.05, 0.16, gripMat, 0, -0.025, 0)); // 卡槽
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.2, 4, 10), jcMat); body.rotation.x = Math.PI / 2; body.scale.x = 1.4; body.position.y = 0.03; jc.add(body);
+  const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.03, 10), gripMat); stick.position.set(0, 0.075, -0.05); jc.add(stick);
+  for (const [dx, dz] of [[0, 0.03], [0, 0.07], [-0.02, 0.05], [0.02, 0.05]]) { const b = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.012, 8), gripMat); b.position.set(dx, 0.07, dz); jc.add(b); }
+  P.jcLed = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.006, 0.05), new THREE.MeshBasicMaterial({ color: 0x40ff80 })); P.jcLed.position.set(0.05, 0.035, 0.0); jc.add(P.jcLed);
+}
 const stringGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, RING_R, 0), new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -RING_R, 0)]);
-P.bow.add(new THREE.Line(stringGeo, new THREE.LineBasicMaterial({ color: 0xe8dcc0 })));
+// 弦：兩段細圓柱（比 Line 粗、看得清楚），蓄力越滿越亮
+const stringMat = new THREE.MeshBasicMaterial({ color: 0xe8dcc0 });
+P.strings = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1, 5), stringMat); P.bow.add(m); return m; });
+const _sa = new THREE.Vector3(), _sb = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+function updateString(draw) {
+  const sp = stringGeo.attributes.position;
+  for (let i = 0; i < 2; i++) {
+    _sa.fromBufferAttribute(sp, i); _sb.fromBufferAttribute(sp, i + 1);
+    const m = P.strings[i]; m.position.addVectors(_sa, _sb).multiplyScalar(0.5);
+    const len = _sa.distanceTo(_sb); m.scale.set(1 + draw * 1.5, len, 1 + draw * 1.5);
+    m.quaternion.setFromUnitVectors(_up, _sb.sub(_sa).normalize());
+  }
+  stringMat.color.setHex(0xe8dcc0).lerp(new THREE.Color(0xffa040), Math.min(1, draw * 1.2));
+  P.jcLed.material.color.setHex(draw >= 0.9 ? 0xffb030 : 0x40ff80);
+}
 const nocked = makeArrowMesh(false); nocked.position.set(0.05, 0, -0.45); nocked.rotation.y = 0.6; P.bow.add(nocked);
 player.add(P.legL, P.legR, P.body);
 const headLight = new THREE.PointLight(0xffe2b8, 0, 24, 1.2); headLight.position.set(0, 2.3, -1.5); player.add(headLight);
@@ -707,6 +735,162 @@ if (useModels) {
   PM = { mixer: c.mixer, run: part('Running_A', false), idle: part('Idle', false), jump: part('Jump_Idle', false), aim: part('2H_Ranged_Aiming', true) };
   PM.mixer.update(0); player.updateMatrixWorld(true);
   c.o.getObjectByName('handslotl').attach(P.bow); // 保持現在的位置，之後跟著左手動
+  PM.model = c.o;
+}
+
+// ---------- 主角美術：末日拾荒者配色、輪廓光、圍巾、箭袋、背包、肩燈、腳下陰影、跑步揚塵 ----------
+// 輪廓光：模型邊緣亮一圈（像背後有夕陽），讓主角在暗街上一眼就看得到；顏色隨區域換
+const RIM = { color: { value: new THREE.Color(0xff8a4a) }, power: { value: 3.5 }, strength: { value: 0.55 } };
+function addRim(mat) {
+  if (mat.userData.rim) return mat;
+  mat = mat.clone(); mat.userData.rim = true;
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, { rimColor: RIM.color, rimPower: RIM.power, rimStrength: RIM.strength });
+    sh.fragmentShader = 'uniform vec3 rimColor; uniform float rimPower; uniform float rimStrength;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n  float rimF = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), rimPower);\n  totalEmissiveRadiance += rimColor * rimF * rimStrength;');
+  };
+  return mat;
+}
+function rimAll(o) { o.traverse(m => { if (m.isMesh && m.material.isMeshStandardMaterial) m.material = addRim(m.material); }); }
+
+// 把 KayKit 鮮綠斗篷改成髒舊的石板灰藍，皮革改深一點：直接改色票貼圖（每格 128px 的漸層）
+function recolorRogue(model) {
+  let mat = null; model.traverse(m => { if (m.isMesh && !mat) mat = m.material; });
+  const img = mat && mat.map && mat.map.image; if (!img) return;
+  const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+  const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, cv.width, cv.height), p = d.data, cell = cv.width / 8, rowH = cv.height / 4; // 8×4 格色票
+  const hsl = {}, col = new THREE.Color();
+  for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) {
+    if (y >= rowH * 3) continue; // 最下面一排是特效色，不動
+    const i = (y * cv.width + x) * 4;
+    col.setRGB(p[i] / 255, p[i + 1] / 255, p[i + 2] / 255).getHSL(hsl);
+    const h = hsl.h * 360;
+    if (hsl.s > 0.35 && h > 95 && h < 185) { // 綠／青綠 → 冷調石板灰藍（跟暖色街景拉開對比）
+      col.setHSL((212 - (1 - hsl.l) * 10) / 360, 0.22, 0.17 + hsl.l * 0.42);
+    } else if (h > 10 && h < 40 && hsl.s > 0.3 && hsl.l < 0.62 && x >= cell) { // 皮革（不是第一格的膚色）→ 舊皮革深褐
+      col.setHSL(hsl.h, hsl.s * 0.7, hsl.l * 0.78);
+    } else continue;
+    p[i] = col.r * 255; p[i + 1] = col.g * 255; p[i + 2] = col.b * 255;
+  }
+  g.putImageData(d, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  Object.assign(tex, { flipY: mat.map.flipY, colorSpace: mat.map.colorSpace, magFilter: mat.map.magFilter, minFilter: mat.map.minFilter, wrapS: mat.map.wrapS, wrapT: mat.map.wrapT });
+  const m2 = mat.clone(); m2.map = tex; m2.roughness = 0.85;
+  model.traverse(m => { if (m.isMesh && m.material === mat) m.material = m2; }); // 只換角色本身，手上的環弓不動
+}
+
+const HERO = { scarf: [], dust: [], dustT: 0, lastStep: 0 };
+// 跟著主角的補光：從鏡頭那側打一點暖光，主角會比背景亮一階
+const heroFill = new THREE.PointLight(0xffd2a8, 3.5, 6, 1.6); heroFill.position.set(1.4, 2.4, 2.2); player.add(heroFill);
+{
+  const leather = new THREE.MeshStandardMaterial({ color: 0x4a3222, roughness: 0.8 });
+  const darkLeather = new THREE.MeshStandardMaterial({ color: 0x2e2018, roughness: 0.85 });
+  const canvasM = new THREE.MeshStandardMaterial({ color: 0x6b6450, roughness: 1 });
+  const strapM = new THREE.MeshStandardMaterial({ color: 0x241a14, roughness: 0.9 });
+  const brass = new THREE.MeshStandardMaterial({ color: 0xb08a3e, roughness: 0.35, metalness: 0.8 });
+  const scarfM = new THREE.MeshStandardMaterial({ color: 0x9a2a22, roughness: 0.95, side: THREE.DoubleSide });
+  const lampGlow = new THREE.MeshBasicMaterial({ color: 0xfff0c0 });
+  const fletch = new THREE.MeshStandardMaterial({ color: 0xe8e0d0, roughness: 0.9, side: THREE.DoubleSide });
+  const mk = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; return m; };
+
+  // 掛在胸口骨頭上，跟著上半身動；單位用公尺（抵掉模型的縮放）
+  const acc = new THREE.Group();
+  let back = 1; // 背後的方向：模型的 -z
+  if (PM) {
+    recolorRogue(PM.model);
+    for (const n of ['Knife_Offhand', '1H_Crossbow', '2H_Crossbow', 'Knife', 'Throwable']) { const o = PM.model.getObjectByName(n); if (o) o.visible = false; }
+    const chest = PM.model.getObjectByName('chest');
+    chest.add(acc); const ws = chest.getWorldScale(new THREE.Vector3()).x; acc.scale.setScalar(1 / ws);
+    back = -1;
+  } else { acc.position.y = 0.3; P.body.add(acc); back = 1; }
+  HERO.acc = acc; HERO.back = back;
+  const B = back * 0.4; // 背面的 z
+
+  // 箭袋：斜背在背上，箭從右肩後面冒出來（越肩鏡頭剛好看得到）
+  const quiver = new THREE.Group(); quiver.position.set(0.12, 0.16, B + back * 0.06); quiver.rotation.z = -0.45; quiver.rotation.x = back * 0.12; acc.add(quiver);
+  quiver.add(mk(new THREE.CylinderGeometry(0.11, 0.09, 0.55, 12, 1, true), leather, 0, 0, 0));
+  quiver.add(mk(new THREE.CylinderGeometry(0.072, 0.072, 0.02, 12), darkLeather, 0, -0.27, 0));
+  quiver.add(mk(new THREE.TorusGeometry(0.087, 0.012, 6, 16), brass, 0, 0.27, 0)); quiver.children.at(-1).rotation.x = Math.PI / 2;
+  quiver.add(mk(new THREE.TorusGeometry(0.088, 0.01, 6, 16), darkLeather, 0, -0.05, 0)); quiver.children.at(-1).rotation.x = Math.PI / 2;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2, r = 0.055, ax = Math.cos(a) * r, az = Math.sin(a) * r, h = 0.24 + (i % 3) * 0.035;
+    const shaft = mk(new THREE.CylinderGeometry(0.008, 0.008, 0.3, 4), M.wood, ax, 0.2 + h / 2, az); quiver.add(shaft);
+    for (const rot of [0, Math.PI / 2]) {
+      const f = mk(new THREE.PlaneGeometry(0.07, 0.14), i % 2 ? fletch : scarfM, ax, 0.3 + h, az); f.rotation.y = rot + a; quiver.add(f);
+    }
+  }
+  // 斜背帶（從右肩到左腰）
+  const strap = mk(new THREE.BoxGeometry(0.06, 0.78, 0.025), strapM, 0, 0, -B * 1.05); strap.rotation.z = 0.62; acc.add(strap);
+  const strapB = mk(new THREE.BoxGeometry(0.06, 0.62, 0.025), strapM, 0.02, 0.04, B * 1.03); strapB.rotation.z = -0.62; acc.add(strapB);
+  acc.add(mk(new THREE.BoxGeometry(0.07, 0.07, 0.03), brass, -0.08, -0.06, -B * 1.08));
+
+  // 背包＋捲起來的睡墊（下背）
+  const pack = new THREE.Group(); pack.position.set(-0.06, -0.14, B + back * 0.04); acc.add(pack);
+  pack.add(mk(new THREE.BoxGeometry(0.38, 0.32, 0.16), canvasM, 0, 0, 0));
+  pack.add(mk(new THREE.BoxGeometry(0.3, 0.12, 0.05), leather, 0, -0.05, back * 0.1)); // 前袋
+  pack.add(mk(new THREE.BoxGeometry(0.4, 0.06, 0.18), leather, 0, 0.17, 0)); // 上蓋
+  const roll = mk(new THREE.CylinderGeometry(0.075, 0.075, 0.5, 12), new THREE.MeshStandardMaterial({ color: 0x5a3a30, roughness: 1 }), 0, -0.24, 0); roll.rotation.z = Math.PI / 2; pack.add(roll);
+  for (const x of [-0.15, 0.15]) { const t = mk(new THREE.TorusGeometry(0.078, 0.01, 4, 12), strapM, x, -0.24, 0); t.rotation.y = Math.PI / 2; pack.add(t); }
+
+  // 肩燈：左肩前方一盞小燈，地鐵裡會亮
+  const lamp = new THREE.Group(); lamp.position.set(-0.22, 0.2, -B * 0.95); acc.add(lamp);
+  lamp.add(mk(new THREE.BoxGeometry(0.09, 0.1, 0.08), M.metal, 0, 0, 0));
+  HERO.lampLens = mk(new THREE.CircleGeometry(0.035, 12), lampGlow, 0, 0, -back * 0.045); HERO.lampLens.rotation.y = back > 0 ? Math.PI : 0; lamp.add(HERO.lampLens);
+
+  // 圍巾：一圈繞在脖子上，兩條尾巴往後飄（彈簧擺動）
+  const neck = new THREE.Group(); neck.position.set(0, 0.2, back * 0.03); acc.add(neck);
+  const wrap = mk(new THREE.TorusGeometry(0.3, 0.085, 8, 24), scarfM, 0, 0, 0); wrap.rotation.x = Math.PI / 2; wrap.scale.set(1, 0.85, 1); neck.add(wrap);
+  for (const sx of [-0.08, 0.06]) {
+    let parent = neck; const segs = [];
+    for (let i = 0; i < 5; i++) {
+      const j = new THREE.Group();
+      if (i === 0) j.position.set(sx, 0.02, B * 1.25); else j.position.y = -0.1;
+      j.add(mk(new THREE.BoxGeometry(0.13 - i * 0.01, 0.11, 0.025), scarfM, 0, -0.05, 0));
+      parent.add(j); parent = j; segs.push(j);
+    }
+    HERO.scarf.push({ segs, sx, ang: 0, vel: 0 });
+  }
+  // 腰間的小包
+  if (PM) {
+    const hips = PM.model.getObjectByName('hips'), hg = new THREE.Group(); hips.add(hg); hg.scale.copy(acc.scale);
+    hg.add(mk(new THREE.BoxGeometry(0.13, 0.13, 0.08), leather, 0.26, 0.02, 0.08));
+    hg.add(mk(new THREE.BoxGeometry(0.11, 0.15, 0.07), darkLeather, -0.25, 0.0, 0.1));
+    hg.add(mk(new THREE.CylinderGeometry(0.045, 0.045, 0.16, 10), M.metal, 0.22, -0.04, -0.12)); // 水壺
+    rimAll(hg);
+  }
+  rimAll(acc); if (PM) rimAll(PM.model);
+
+  // 腳下的圓形軟陰影（跳起來會變淡變小）
+  const sg = canvasTex(64, 64, g => { const r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, 'rgba(0,0,0,0.55)'); r.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); });
+  HERO.blob = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.3), new THREE.MeshBasicMaterial({ map: sg, transparent: true, depthWrite: false }));
+  HERO.blob.rotation.x = -Math.PI / 2; scene.add(HERO.blob);
+  // 跑步揚塵
+  const dt = canvasTex(32, 32, g => { const r = g.createRadialGradient(16, 16, 0, 16, 16, 16); r.addColorStop(0, 'rgba(200,170,140,0.7)'); r.addColorStop(1, 'rgba(200,170,140,0)'); g.fillStyle = r; g.fillRect(0, 0, 32, 32); });
+  for (let i = 0; i < 18; i++) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dt, transparent: true, depthWrite: false, opacity: 0 }));
+    s.visible = false; scene.add(s); HERO.dust.push({ s, life: 0, v: new THREE.Vector3() });
+  }
+}
+function updateHero(dt, run, speed, airborne, phase) {
+  for (const t of HERO.scarf) { // 圍巾：速度越快往後飄越平，加一點跑步晃動
+    const target = Math.min(1.25, 0.15 + speed * 0.09) + Math.sin(phase * 2 + t.sx * 20) * 0.12 * run + (airborne ? -0.4 : 0);
+    t.vel += (target - t.ang) * 40 * dt; t.vel *= Math.exp(-6 * dt); t.ang += t.vel * dt;
+    t.segs.forEach((j, i) => { j.rotation.x = -HERO.back * t.ang * (0.35 + i * 0.12); j.rotation.z = Math.sin(phase + i * 0.7 + t.sx * 30) * 0.08 * run; });
+  }
+  HERO.blob.position.set(player.position.x, 0.03, player.position.z);
+  const hs = 1 - Math.min(0.5, py * 0.4); HERO.blob.scale.setScalar(hs); HERO.blob.material.opacity = hs;
+  const step = Math.floor(phase / Math.PI);
+  if (step !== HERO.lastStep && run > 0.3 && !airborne) { // 每踩一步揚起一小團土
+    HERO.lastStep = step;
+    const d = HERO.dust.find(d => d.life <= 0);
+    if (d) { d.life = 0.7; d.s.visible = true; d.s.position.set(player.position.x + (step % 2 ? 0.15 : -0.15), 0.15, player.position.z + 0.2); d.v.set((Math.random() - 0.5) * 0.4, 0.5, 1.5 + speed * 0.3); }
+  }
+  for (const d of HERO.dust) {
+    if (d.life <= 0) continue;
+    d.life -= dt; d.s.position.addScaledVector(d.v, dt); d.s.scale.setScalar(0.3 + (0.7 - d.life) * 1.2);
+    d.s.material.opacity = Math.max(0, d.life / 0.7) * 0.45; if (d.life <= 0) d.s.visible = false;
+  }
 }
 
 function makeArrowMesh(glow) {
@@ -810,6 +994,7 @@ function makeKit(x, z) {
 // ---------- 遊戲狀態 ----------
 let state = 'menu';
 let zombies = [], barriers = [], arrows = [], parts = [], kits = [];
+const VIEW = new URLSearchParams(location.search).get('view');
 let speed = 0, py = 0, vy = 0, px = 0, runPhase = 0, shake = 0;
 let hp = 100, gap = 40, distance = 0, kills = 0, score = 0, elapsed = 0;
 let spawnT = 0, barrierT = 0, groanT = 0, kitT = 0;
@@ -861,6 +1046,8 @@ function applyZone(key) {
   hemi.intensity = sub ? 0.45 : alley ? 1.1 : 1.8;
   sunLight.intensity = sub ? 0 : alley ? 1.6 : 3.0;
   headLight.intensity = sub ? 16 : 0;
+  RIM.color.value.setHex(sub ? 0x7ab8ff : alley ? 0xff7a40 : 0xff8a4a); RIM.strength.value = sub ? 0.45 : 0.55;
+  HERO.lampLens.material.color.setHex(sub ? 0xffffff : 0x8a8270);
   zoneDist = 0; zoneLen = rand(280, 420); junction = null;
   nextChoice = Object.keys(ZONES).sort(() => Math.random() - 0.5).slice(0, 2);
   $('zone').textContent = zone.name;
@@ -1275,7 +1462,7 @@ function update(dt) {
   const press = input.ringOK ? clamp(input.ringDelta / 1500, 0, 1) : (bow.cooldown > 0.2 ? 0.6 : 0);
   P.ringFlex.scale.set(1, 1 - draw * 0.12 + press * 0.15, 1 + draw * 0.22 - press * 0.3);
   const sp = stringGeo.attributes.position, ry = RING_R * P.ringFlex.scale.y;
-  sp.setY(0, ry); sp.setY(2, -ry); sp.setZ(1, draw * 0.45); sp.needsUpdate = true;
+  sp.setY(0, ry); sp.setY(2, -ry); sp.setZ(1, draw * 0.45); sp.needsUpdate = true; updateString(draw);
   nocked.position.z = draw * 0.45 - 0.45; nocked.visible = bow.cooldown <= 0.1;
   P.armR.rotation.x = 1.35 - draw * 0.35;
   if (PM) {
@@ -1284,6 +1471,7 @@ function update(dt) {
     PM.run.timeScale = 0.6 + speed * 0.12;
     PM.mixer.update(dt);
   }
+  updateHero(dt, Math.min(1, speed / 2), speed, py > 0.05, runPhase);
 
   // 鏡頭
   shake = Math.max(0, shake - dt);
@@ -1294,6 +1482,7 @@ function update(dt) {
   carBlend += ((car ? 1 : 0) - carBlend) * Math.min(1, dt * 3);
   camera.position.set(cx + (Math.random() - 0.5) * shake, CAM.y + carBlend * 0.9 + py * 0.5 + (Math.random() - 0.5) * shake, cz + carBlend * 2);
   camera.lookAt(THREE.MathUtils.lerp(camX - 0.3, bx + 0.3, camBlend), 1.7 + py * 0.3, THREE.MathUtils.lerp(-12, 12, camBlend));
+  if (VIEW) { const o = { front: [0, 1.6, -4], side: [-3.6, 1.6, 0], back: [0.4, 1.8, 3.6], close: [1.2, 2.2, 2.4] }[VIEW] || [0, 1.6, -4]; camera.position.set(px + o[0], o[1], o[2]); camera.lookAt(px, 1.2, 0); }
 
   // HUD
   $('hpFill').style.width = `${clamp(hp, 0, 100)}%`;
@@ -1337,6 +1526,7 @@ function loop() {
 resetGame();
 loop();
 
+// 截圖測試用：?view=front|side|back|close 把鏡頭擺到主角旁邊看美術
 // 截圖測試用：?autotest=秒數 會自動開始並快轉（按住 W、每 50 幀射一箭）；加 &noshoot 不射箭
 if (location.search.includes('autotest')) {
   resetGame(); setState('play'); keys.add('KeyW');
