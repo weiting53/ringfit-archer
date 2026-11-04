@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<title>健身環測量</title>
+<style>
+  :root { --bg:#111; --fg:#e8e8e8; --dim:#888; --acc:#3ddc84; --warn:#ff6b6b; --card:#1c1c1c; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font-family:"Microsoft JhengHei",system-ui,sans-serif; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  button { font-size:16px; padding:8px 14px; margin:4px 4px 4px 0; border:0; border-radius:6px; background:#333; color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--acc); color:#000; }
+  button:disabled { opacity:.4; cursor:default; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; margin:12px 0; }
+  .card { background:var(--card); border-radius:8px; padding:12px 16px; min-width:140px; }
+  .card .label { color:var(--dim); font-size:13px; }
+  .card .val { font-size:32px; font-variant-numeric:tabular-nums; }
+  #status { color:var(--dim); }
+  #status.err { color:var(--warn); }
+  #prompt { font-size:28px; min-height:40px; color:var(--acc); margin:8px 0; }
+  canvas { width:100%; height:160px; background:var(--card); border-radius:8px; }
+  table { border-collapse:collapse; margin-top:8px; font-variant-numeric:tabular-nums; }
+  th, td { padding:4px 10px; border-bottom:1px solid #333; text-align:right; }
+  th { color:var(--dim); font-weight:normal; }
+  input { font-size:16px; width:120px; background:#222; color:var(--fg); border:1px solid #444; border-radius:4px; padding:4px; }
+  label { margin-right:12px; }
+</style>
+</head>
+<body>
+<h1>健身環測量</h1>
+
+<div>
+  <button id="btnConnect" class="primary">連線健身環（右手把）</button>
+  <span id="status">未連線</span>
+</div>
+
+<div class="row">
+  <div class="card"><div class="label">即時原始值</div><div class="val" id="vRaw">—</div></div>
+  <div class="card"><div class="label">靜止基準</div><div class="val" id="vBase">—</div></div>
+  <div class="card"><div class="label">偏移（原始 − 基準）</div><div class="val" id="vDelta">—</div></div>
+  <div class="card"><div class="label">取樣率（筆/秒）</div><div class="val" id="vRate">—</div></div>
+</div>
+
+<canvas id="plot" width="1200" height="160"></canvas>
+
+<div class="row">
+  <label>受試者 <input id="who" value="ting"></label>
+  <label>每次秒數 <input id="secs" type="number" value="4" min="2" max="10" style="width:60px"></label>
+  <label>體重計讀數 kg（校正用，可空白）<input id="kg"></label>
+</div>
+<div>
+  <button id="btnZero" disabled>重設靜止基準（手放開）</button>
+  <button id="btnPress" disabled>全力往內壓（P）</button>
+  <button id="btnPull" disabled>全力往外拉（L）</button>
+  <button id="btnCalib" disabled>校正：壓體重計（C）</button>
+</div>
+<div id="prompt"></div>
+
+<div>
+  <button id="btnCsv">下載每次結果 CSV</button>
+  <button id="btnRaw">下載原始資料 CSV</button>
+  <button id="btnClear">清除紀錄</button>
+</div>
+
+<div class="row">
+  <div class="card"><div class="label">全力壓：平均 ± 標準差（CV）</div><div class="val" id="sPress" style="font-size:22px">—</div></div>
+  <div class="card"><div class="label">全力拉：平均 ± 標準差（CV）</div><div class="val" id="sPull" style="font-size:22px">—</div></div>
+</div>
+
+<table>
+  <thead><tr><th>#</th><th>時間</th><th>類型</th><th>基準</th><th>峰值原始</th><th>峰值偏移</th><th>體重計 kg</th><th>筆數</th></tr></thead>
+  <tbody id="tbody"></tbody>
+</table>
+
+<script>
+// 初始化指令序列參考 mascii/demo-of-ring-con-with-web-hid
+const $ = id => document.getElementById(id);
+let device = null;
+let latest = null, base = null;
+let history = [];          // 繪圖用最近 10 秒
+let trials = [];           // 每次結果
+let rawRows = [];          // 量測期間的原始樣本
+let recording = null;      // {type, t0, samples:[]}
+let rateCount = 0;
+const LS_KEY = 'ringcon_trials_v1';
+
+try { trials = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { trials = []; }
+
+function setStatus(msg, err) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+
+function sendSub(dev, subcommand, expected, timeoutMsg = '手把沒有回應（timeout）') {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { dev.removeEventListener('inputreport', check); reject(new Error(timeoutMsg)); }, 5000);
+    function check(e) {
+      if (e.reportId !== 0x21) return;
+      const d = new Uint8Array(e.data.buffer);
+      for (const [k, v] of Object.entries(expected)) if (d[k - 1] !== v) return;
+      dev.removeEventListener('inputreport', check);
+      clearTimeout(timer);
+      setTimeout(resolve, 50);
+    }
+    dev.addEventListener('inputreport', check);
+    dev.sendReport(0x01, new Uint8Array([0,0,0,0,0,0,0,0,0, ...subcommand]));
+  });
+}
+
+const strainOf = buf => new DataView(buf, 38, 2).getInt16(0, true);
+
+async function connect() {
+  const [dev] = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e, productId: 0x2007 }] });
+  if (!dev) throw new Error('沒有選到裝置');
+  if (!dev.opened) await dev.open();
+  setStatus('初始化中…');
+  await sendSub(dev, [0x03, 0x30], { 14: 0x03 });
+  await sendSub(dev, [0x22, 0x01], { 13: 0x80, 14: 0x22 });
+  await sendSub(dev, [0x21, 0x21, 0x01, 0x01, ...new Array(34).fill(0), 0xF3], { 14: 0x21 });
+  await sendSub(dev, [0x59], { 14: 0x59, 16: 0x20 }, '找不到健身環：把手把拔出再插緊，重新整理後再連');
+  await sendSub(dev, [0x5C, 0x06, 0x03, 0x25, 0x06, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x16, 0xED, 0x34, 0x36,
+    0x00, 0x00, 0x00, 0x0A, 0x64, 0x0B, 0xE6, 0xA9, 0x22, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x90, 0xA8, 0xE1, 0x34, 0x36], { 14: 0x5C });
+  await sendSub(dev, [0x5A, 0x04, 0x01, 0x01, 0x02], { 14: 0x5A });
+  device = dev;
+  dev.addEventListener('inputreport', onReport);
+  setStatus('已連線。手放開，2 秒後自動設定靜止基準');
+  setTimeout(zero, 2000);
+  ['btnZero', 'btnPress', 'btnPull', 'btnCalib'].forEach(id => $(id).disabled = false);
+  $('btnConnect').disabled = true;
+}
+
+function onReport(e) {
+  if (e.reportId !== 0x30) return;
+  const v = strainOf(e.data.buffer);
+  if (v === 0) return;
+  const t = performance.now();
+  latest = v;
+  rateCount++;
+  history.push([t, v]);
+  while (history.length && t - history[0][0] > 10000) history.shift();
+  if (recording) recording.samples.push([t - recording.t0, v]);
+  if (SYNC) syncBuf.push([Date.now(), v]);
+}
+
+// 由 server.py 提供時，每秒把數值傳回電腦存檔
+const SYNC = location.protocol.startsWith('http');
+let syncBuf = [];
+function post(path, data) {
+  return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+}
+setInterval(() => {
+  if (!SYNC || !syncBuf.length) return;
+  const batch = syncBuf; syncBuf = [];
+  post('/log', batch).catch(() => setStatus('無法傳到電腦（server.py 沒開？）', true));
+}, 1000);
+
+function zero() {
+  // 取最近 1 秒平均當基準
+  const now = performance.now();
+  const recent = history.filter(([t]) => now - t < 1000).map(([, v]) => v);
+  if (!recent.length) { setStatus('還沒收到資料', true); return; }
+  base = Math.round(recent.reduce((a, b) => a + b, 0) / recent.length);
+  setStatus('已連線，靜止基準 = ' + base);
+}
+
+function startTrial(type) {
+  if (!device || recording) return;
+  if (base === null) zero();
+  const secs = Math.max(2, Math.min(10, Number($('secs').value) || 4));
+  const label = { press: '全力往內壓！', pull: '全力往外拉！', calib: '壓在體重計上，保持穩定' }[type];
+  let n = 3;
+  $('prompt').textContent = n;
+  const cd = setInterval(() => {
+    n--;
+    if (n > 0) { $('prompt').textContent = n; return; }
+    clearInterval(cd);
+    // 健身環放開後不會完全回到原值（會殘留 ±100 左右），所以每次開始前用前 0.5 秒重設基準
+    const now = performance.now();
+    const pre = history.filter(([t]) => now - t < 500).map(([, v]) => v);
+    if (pre.length) base = Math.round(pre.reduce((a, b) => a + b, 0) / pre.length);
+    $('prompt').textContent = label;
+    recording = { type, t0: now, samples: [] };
+    setTimeout(() => finishTrial(secs), secs * 1000);
+  }, 1000);
+}
+
+function finishTrial(secs) {
+  const r = recording; recording = null;
+  const vals = r.samples.map(s => s[1]);
+  let peak;
+  if (r.type === 'pull') peak = Math.min(...vals);
+  else if (r.type === 'press') peak = Math.max(...vals);
+  else {
+    // 校正：取中間段平均（去掉頭尾各 25%）
+    const mid = vals.slice(Math.floor(vals.length * .25), Math.ceil(vals.length * .75));
+    peak = Math.round(mid.reduce((a, b) => a + b, 0) / mid.length);
+  }
+  const id = trials.length + 1;
+  const row = {
+    id, time: new Date().toISOString(), who: $('who').value, type: r.type, base,
+    peak, delta: peak - base, kg: r.type === 'calib' ? $('kg').value : '', n: vals.length,
+  };
+  trials.push(row);
+  r.samples.forEach(([t, v]) => rawRows.push([id, row.who, r.type, t.toFixed(1), v]));
+  try { localStorage.setItem(LS_KEY, JSON.stringify(trials)); } catch (e) {}
+  if (SYNC) post('/trial', row).catch(() => {});
+  $('prompt').textContent = `完成：偏移 ${row.delta}（${vals.length} 筆 / ${secs} 秒）`;
+  render();
+}
+
+function stats(type) {
+  const xs = trials.filter(t => t.type === type).map(t => t.delta);
+  if (xs.length < 2) return xs.length ? `${xs[0]}（1 次）` : '—';
+  const m = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / (xs.length - 1));
+  return `${m.toFixed(0)} ± ${sd.toFixed(0)}（${(Math.abs(sd / m) * 100).toFixed(1)}%，${xs.length} 次）`;
+}
+
+const TYPE_NAME = { press: '壓', pull: '拉', calib: '校正' };
+function render() {
+  $('tbody').innerHTML = trials.slice().reverse().map(t =>
+    `<tr><td>${t.id}</td><td>${new Date(t.time).toLocaleTimeString()}</td><td>${TYPE_NAME[t.type]}</td>` +
+    `<td>${t.base}</td><td>${t.peak}</td><td>${t.delta}</td><td>${t.kg}</td><td>${t.n}</td></tr>`).join('');
+  $('sPress').textContent = stats('press');
+  $('sPull').textContent = stats('pull');
+}
+
+function download(name, rows) {
+  const csv = '﻿' + rows.map(r => r.join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = name; a.click();
+}
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+
+// 繪圖
+const cv = $('plot'), ctx = cv.getContext('2d');
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (history.length > 1) {
+    const vs = history.map(h => h[1]);
+    let lo = Math.min(...vs, base ?? Infinity) - 100, hi = Math.max(...vs, base ?? -Infinity) + 100;
+    const t1 = history[history.length - 1][0], t0 = t1 - 10000;
+    const X = t => (t - t0) / 10000 * cv.width, Y = v => cv.height - (v - lo) / (hi - lo) * cv.height;
+    if (base !== null) { ctx.strokeStyle = '#555'; ctx.beginPath(); ctx.moveTo(0, Y(base)); ctx.lineTo(cv.width, Y(base)); ctx.stroke(); }
+    ctx.strokeStyle = '#3ddc84'; ctx.lineWidth = 2; ctx.beginPath();
+    history.forEach(([t, v], i) => i ? ctx.lineTo(X(t), Y(v)) : ctx.moveTo(X(t), Y(v)));
+    ctx.stroke();
+  }
+  if (latest !== null) {
+    $('vRaw').textContent = latest;
+    $('vBase').textContent = base ?? '—';
+    $('vDelta').textContent = base === null ? '—' : latest - base;
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+setInterval(() => { if (device) $('vRate').textContent = rateCount; rateCount = 0; }, 1000);
+
+$('btnConnect').onclick = () => {
+  if (!('hid' in navigator)) { setStatus('這個瀏覽器不支援 WebHID，請用 Chrome 或 Edge', true); return; }
+  connect().catch(e => { console.error(e); setStatus(e.message, true); });
+};
+$('btnZero').onclick = zero;
+$('btnPress').onclick = () => startTrial('press');
+$('btnPull').onclick = () => startTrial('pull');
+$('btnCalib').onclick = () => startTrial('calib');
+$('btnCsv').onclick = () => download(`健身環_結果_${stamp()}.csv`,
+  [['id', 'time', 'who', 'type', 'base', 'peak', 'delta', 'scale_kg', 'n'], ...trials.map(t => [t.id, t.time, t.who, t.type, t.base, t.peak, t.delta, t.kg, t.n])]);
+$('btnRaw').onclick = () => download(`健身環_原始_${stamp()}.csv`, [['trial', 'who', 'type', 't_ms', 'raw'], ...rawRows]);
+$('btnClear').onclick = () => {
+  if (!confirm('清除所有紀錄？（建議先下載 CSV）')) return;
+  trials = []; rawRows = [];
+  try { localStorage.removeItem(LS_KEY); } catch (e) {}
+  render();
+};
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'p' || e.key === 'P') startTrial('press');
+  if (e.key === 'l' || e.key === 'L') startTrial('pull');
+  if (e.key === 'c' || e.key === 'C') startTrial('calib');
+});
+render();
+</script>
+</body>
+</html>
