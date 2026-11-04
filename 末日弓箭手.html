@@ -4,14 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>末日弓箭手</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&family=Noto+Serif+TC:wght@600;900&display=swap" rel="stylesheet">
 <style>
   :root {
     --fg:#f6ece0; --dim:#bba893; --acc:#ff8a3d; --acc2:#ffc46b; --hp:#e0452f; --ok:#7bd36f; --err:#ff7a6b;
     --panel:rgba(18,12,9,.78); --line:rgba(255,170,100,.22); --chip:rgba(255,255,255,.07);
+    --gold:#e7b06c; --hair:rgba(231,176,108,.2); --serif:"Noto Serif TC","Songti TC","PMingLiU",serif;
   }
-  html, body { margin:0; height:100%; overflow:hidden; background:#000; color:var(--fg); font-family:"Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif; }
+  html, body { margin:0; height:100%; overflow:hidden; background:#000; color:var(--fg); font-family:"Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; }
   canvas#c { display:block; width:100vw; height:100vh; }
   .hidden { display:none !important; }
+  body[data-state=menu] .hud, body[data-state=menu] #map { visibility:hidden; }
 
   /* ---------- 遊戲中 HUD：字放大、加底板，站在電視前也看得清楚 ---------- */
   .hud { position:fixed; pointer-events:none; text-shadow:0 2px 6px rgba(0,0,0,.9); }
@@ -69,63 +73,85 @@
   .st.err { color:var(--err); } .st.err::before { background:var(--err); }
   .st:empty { display:none; }
 
-  /* ---------- 選單、暫停、結算 ---------- */
-  .overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(ellipse at 50% 40%, rgba(40,18,8,.45), rgba(6,3,2,.85)); }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:26px 30px; max-width:1080px; width:calc(100vw - 64px); max-height:calc(100vh - 48px); overflow:auto; box-shadow:0 20px 60px rgba(0,0,0,.6); backdrop-filter:blur(6px); box-sizing:border-box; }
-  h1 { margin:0; font-size:52px; letter-spacing:8px; color:var(--acc); text-shadow:0 0 24px rgba(255,120,40,.45); line-height:1.1; }
-  h2 { margin:0 0 6px; font-size:34px; color:var(--acc); letter-spacing:3px; }
-  h3 { margin:0 0 10px; font-size:15px; color:var(--dim); font-weight:normal; letter-spacing:3px; }
-  .sub { color:var(--dim); margin:8px 0 18px; font-size:16px; line-height:1.6; }
-  button { font:inherit; font-size:16px; padding:10px 18px; border:1px solid transparent; border-radius:10px; background:#3a2a20; color:var(--fg); cursor:pointer; transition:background .15s, transform .1s; }
-  button:hover:not(:disabled) { background:#4d3729; }
+  /* ---------- 選單、暫停、結算：電影片頭風格，左邊說明、右邊透出遊戲畫面 ---------- */
+  .overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(ellipse at 50% 40%, rgba(30,16,8,.55), rgba(5,3,2,.9)); }
+  .card { background:linear-gradient(180deg, rgba(22,15,11,.86), rgba(12,8,6,.86)); border:1px solid var(--hair); border-radius:6px; padding:34px 40px; max-width:1080px; width:calc(100vw - 64px); max-height:calc(100vh - 48px); overflow:auto; box-shadow:0 30px 80px rgba(0,0,0,.65); backdrop-filter:blur(8px); box-sizing:border-box; }
+  h1 { margin:0; font-family:var(--serif); font-weight:900; font-size:clamp(48px, 6.4vw, 84px); letter-spacing:.12em; line-height:1; background:linear-gradient(180deg,#fbeedb 10%,#e7b06c 60%,#a8612e); -webkit-background-clip:text; background-clip:text; color:transparent; filter:drop-shadow(0 4px 18px rgba(255,130,50,.25)); }
+  h2 { margin:0 0 8px; font-family:var(--serif); font-weight:900; font-size:36px; letter-spacing:.14em; color:var(--gold); }
+  button { font:inherit; font-size:15px; padding:9px 16px; border:1px solid var(--hair); border-radius:4px; background:rgba(255,240,220,.04); color:var(--fg); cursor:pointer; letter-spacing:.06em; transition:background .15s, border-color .15s, transform .1s; }
+  button:hover:not(:disabled) { background:rgba(255,220,170,.1); border-color:rgba(231,176,108,.5); }
   button:active:not(:disabled) { transform:translateY(1px); }
-  button.primary { background:linear-gradient(180deg,#ffa257,#f2772a); color:#1a0f08; font-weight:bold; box-shadow:0 6px 18px rgba(255,120,40,.35); }
-  button.primary:hover { background:linear-gradient(180deg,#ffb26e,#ff8a3d); }
-  button.big { font-size:22px; padding:14px 34px; letter-spacing:4px; }
-  button.ghost { background:transparent; border-color:var(--line); }
-  button:disabled { opacity:.4; cursor:default; }
-  select { font:inherit; font-size:15px; background:#3a2a20; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
+  button.primary { background:linear-gradient(180deg,#f0be7c,#c98544); border-color:#f3c98d; color:#1b0f06; font-weight:700; box-shadow:0 10px 30px rgba(220,130,50,.28), inset 0 1px 0 rgba(255,255,255,.45); }
+  button.primary:hover:not(:disabled) { background:linear-gradient(180deg,#f7cd92,#d89452); }
+  button.big { font-size:19px; padding:14px 40px; letter-spacing:.4em; text-indent:.4em; }
+  button.ghost { background:transparent; }
+  button:disabled { opacity:.35; cursor:default; }
+  select { font:inherit; font-size:14px; background:rgba(255,240,220,.04); color:var(--fg); border:1px solid var(--hair); border-radius:4px; padding:7px 10px; }
+  select option { background:#1a120d; }
 
-  .menuGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:28px; }
-  .steps { display:flex; flex-direction:column; gap:10px; }
-  .step { display:grid; grid-template-columns:34px 1fr; gap:10px; align-items:start; background:rgba(255,255,255,.035); border:1px solid rgba(255,255,255,.06); border-radius:12px; padding:10px 12px; }
-  .num { width:30px; height:30px; border-radius:50%; background:var(--acc); color:#1a0f08; font-weight:bold; display:flex; align-items:center; justify-content:center; }
-  .step .t { font-size:16px; font-weight:bold; margin:4px 0 6px; }
-  .step .acts { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  .step .acts button { font-size:15px; padding:8px 14px; }
-  .step .note { font-size:13px; color:var(--dim); margin-top:6px; }
-  #guide { display:block; margin:8px 0 0; border-radius:10px; background:rgba(0,0,0,.25); }
-  .startRow { display:flex; gap:10px; align-items:center; margin-top:16px; flex-wrap:wrap; }
-  .startRow .hint { font-size:13px; color:var(--dim); }
+  #menu { background:linear-gradient(90deg, rgba(6,4,3,.96) 0%, rgba(8,5,3,.9) 44%, rgba(8,5,3,.55) 70%, rgba(8,5,3,.35) 100%); }
+  .menu { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:56px; width:min(1180px, calc(100vw - 80px)); margin:0 auto; max-height:calc(100vh - 40px); overflow:auto; padding:8px 4px; box-sizing:border-box; }
+  .eyebrow { font-size:12px; letter-spacing:.38em; color:var(--gold); opacity:.85; display:flex; align-items:center; gap:12px; margin-bottom:18px; }
+  .eyebrow::before { content:""; width:28px; height:1px; background:var(--gold); }
+  .en { font-family:var(--serif); font-size:13px; letter-spacing:.62em; color:var(--dim); margin:14px 0 0 4px; }
+  .lede { font-size:16px; line-height:1.9; color:#d9c8b4; margin:20px 0 26px; max-width:30em; }
+  .label { font-size:11.5px; letter-spacing:.42em; color:var(--gold); margin:0 0 10px; display:flex; align-items:center; gap:12px; }
+  .label::after { content:""; flex:1; height:1px; background:var(--hair); }
+  .setup { border-top:1px solid var(--hair); }
+  .srow { display:grid; grid-template-columns:38px 1fr auto; gap:6px 14px; align-items:center; padding:13px 0; border-bottom:1px solid var(--hair); }
+  .idx { font-family:var(--serif); font-size:20px; color:var(--gold); opacity:.75; }
+  .stitle { font-size:15.5px; font-weight:700; letter-spacing:.04em; }
+  .stitle em { font-style:normal; font-weight:400; color:var(--dim); font-size:13px; margin-left:8px; }
+  .snote { font-size:12.5px; color:var(--dim); margin-top:3px; }
+  .sact { display:flex; gap:6px; align-items:center; justify-content:flex-end; flex-wrap:wrap; max-width:270px; }
+  .sact button { font-size:13.5px; padding:7px 12px; }
+  .stats { grid-column:2 / -1; display:flex; gap:6px; flex-wrap:wrap; }
+  .stats:not(:has(.st:not(:empty))) { display:none; }
+  #guide { display:block; margin:12px 0 0; border-radius:4px; background:rgba(0,0,0,.3); border:1px solid var(--hair); }
+  .cta { display:flex; gap:10px; align-items:center; margin-top:26px; flex-wrap:wrap; }
+  .kb { font-size:12.5px; color:var(--dim); margin-top:14px; line-height:2; }
+  .kb kbd { margin:0 2px; }
 
-  .how { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  .tile { background:rgba(255,255,255,.035); border:1px solid rgba(255,255,255,.06); border-radius:12px; padding:10px 12px; }
-  .tile .hd { display:flex; align-items:center; gap:8px; font-weight:bold; font-size:16px; }
-  .tile .hd .e { font-size:20px; }
-  .tile .hd kbd:first-of-type { margin-left:auto; }
-  .tile p { margin:4px 0 0; font-size:13.5px; line-height:1.55; color:var(--dim); }
-  .tile.wide { grid-column:1 / -1; }
+  .manual { align-self:center; background:linear-gradient(180deg, rgba(20,13,9,.72), rgba(12,8,6,.6)); border:1px solid var(--hair); border-radius:6px; padding:24px 26px; backdrop-filter:blur(6px); box-shadow:0 24px 60px rgba(0,0,0,.45); }
+  .ctl { display:grid; grid-template-columns:34px 1fr auto; gap:2px 14px; align-items:center; padding:9px 0; border-bottom:1px solid rgba(255,220,180,.07); }
+  .ctl svg { grid-row:1 / span 2; width:26px; height:26px; color:var(--gold); }
+  .ctl .what { font-size:15px; font-weight:700; letter-spacing:.06em; }
+  .ctl .what span { font-weight:400; color:var(--dim); font-size:13px; margin-left:10px; letter-spacing:0; }
+  .ctl .eff { grid-column:2; font-size:12.5px; color:#bfae9a; }
+  .ctl kbd { grid-row:1 / span 2; grid-column:3; }
+  .events { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:6px 0 18px; }
+  .ev { border:1px solid var(--hair); border-radius:4px; padding:11px 13px; background:rgba(255,230,200,.025); }
+  .ev b { display:block; font-size:14px; letter-spacing:.08em; margin-bottom:4px; }
+  .ev b i { font-style:normal; color:var(--gold); font-family:var(--serif); margin-right:6px; }
+  .ev p { margin:0; font-size:12.5px; line-height:1.6; color:var(--dim); }
+  .routes { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+  .route { padding:10px 12px 11px; border-top:2px solid var(--c); background:linear-gradient(180deg, color-mix(in srgb, var(--c) 14%, transparent), transparent); border-radius:0 0 4px 4px; }
+  .route b { font-size:14px; letter-spacing:.12em; color:var(--c); }
+  .route p { margin:4px 0 0; font-size:12.5px; color:#cdbba6; line-height:1.55; }
 
-  .pauseKeys { display:grid; grid-template-columns:auto 1fr; gap:6px 12px; text-align:left; margin:14px 0 18px; font-size:14px; color:var(--dim); }
+  .pauseKeys { display:grid; grid-template-columns:auto 1fr; gap:8px 14px; text-align:left; margin:18px 0 22px; font-size:14px; color:var(--dim); }
 
   #over .card { max-width:720px; text-align:center; }
-  #overStats { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; margin:18px 0 20px; text-align:left; }
-  .stat { background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.06); border-radius:10px; padding:8px 12px; }
-  .stat span { display:block; font-size:12.5px; color:var(--dim); }
+  #overStats { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; margin:20px 0 24px; text-align:left; }
+  .stat { background:rgba(255,240,220,.03); border:1px solid var(--hair); border-radius:4px; padding:9px 12px; }
+  .stat span { display:block; font-size:12px; color:var(--dim); letter-spacing:.06em; }
   .stat b { font-size:17px; }
-  .stat.big { background:rgba(255,138,61,.12); border-color:rgba(255,138,61,.35); }
-  .stat.big b { font-size:28px; color:var(--acc2); }
+  .stat.big { background:rgba(231,176,108,.08); border-color:rgba(231,176,108,.4); }
+  .stat.big b { font-size:28px; color:var(--gold); font-family:var(--serif); }
   .stat.wide { grid-column:1 / -1; }
 
-  @media (max-width: 860px) {
-    .menuGrid { grid-template-columns:1fr; }
-    .how { grid-template-columns:1fr; }
-    h1 { font-size:40px; }
+  @media (max-width: 960px) {
+    #menu { background:rgba(6,4,3,.92); align-items:flex-start; }
+    .menu { grid-template-columns:1fr; gap:28px; width:calc(100vw - 32px); }
+    .events, .routes { grid-template-columns:1fr; }
+  }
+  @media (max-height: 760px) and (min-width: 961px) {
+    .lede { margin:14px 0 18px; } .srow { padding:10px 0; } .cta { margin-top:18px; } .ctl { padding:7px 0; } .manual { padding:18px 22px; }
   }
 </style>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
 </head>
-<body>
+<body data-state="menu">
 <canvas id="c"></canvas>
 <div id="flash"></div>
 <div id="fade"></div>
@@ -146,52 +172,85 @@
 <div class="hud" id="debug"></div>
 <div class="hud" id="dev">
   <div class="devs">健身環 <span id="stRing" class="st">未連線</span>腿部 <span id="stLeg" class="st">未連線</span></div>
-  <div class="keys"><kbd>`</kbd> 感測數值　<kbd>[</kbd><kbd>]</kbd> 跳躍靈敏度　<kbd>Enter</kbd> 全螢幕　<kbd>Esc</kbd> 暫停</div>
+  <div class="keys"><kbd>`</kbd> 感測數值　<kbd>[</kbd><kbd>]</kbd> 跳躍靈敏度　<kbd>Enter</kbd> 全螢幕　<kbd>M</kbd> 配樂　<kbd>Esc</kbd> 暫停</div>
 </div>
 
 <div class="overlay" id="menu">
-  <div class="card">
-    <div class="menuGrid">
-      <div>
-        <h1>末日弓箭手</h1>
-        <div class="sub">城市淪陷了。屍群在後面追，前面還有遊蕩的殭屍。<br>跑起來，拉弓，活下去。</div>
-        <h3>開始前的準備</h3>
-        <div class="steps">
-          <div class="step"><div class="num">1</div><div>
-            <div class="t">健身環（右手把插在環上）</div>
-            <div class="acts"><button id="btnRing">連線</button><button id="btnCal" disabled>校正左右</button><span id="stRing2" class="st"></span><span id="stCal" class="st"></span></div>
-            <div class="note">連線時手放開；校正時雙手握環在胸前。</div>
-          </div></div>
-          <div class="step"><div class="num">2</div><div>
-            <div class="t">腿部（左手把綁大腿）</div>
-            <div class="acts"><button id="btnLeg">連線</button><button id="btnLegCal">校正跑、跳</button><span id="stLeg2" class="st"></span><span id="stLegCal" class="st"></span></div>
-            <div class="note">連線時站直不動 2 秒。</div>
-          </div></div>
-          <div class="step"><div class="num">3</div><div>
-            <div class="t">跳躍靈敏度</div>
-            <div class="acts"><select id="selSens"><option value="low">低：少誤跳，反應慢</option><option value="mid">中</option><option value="high">高：反應快，跑步偶爾誤跳</option></select></div>
-          </div></div>
+  <div class="menu">
+    <section class="intro">
+      <div class="eyebrow">RING-CON 體感 · 原地跑 · 射箭求生</div>
+      <h1>末日弓箭手</h1>
+      <div class="en">DOOMSDAY ARCHER</div>
+      <p class="lede">城市淪陷，屍群就在身後。<br>原地跑起來、拉開健身環，射出一條活路。</p>
+      <div class="label">開始前的準備</div>
+      <div class="setup">
+        <div class="srow">
+          <span class="idx">01</span>
+          <div><div class="stitle">健身環<em>右手把插在環上</em></div><div class="snote">連線時手放開；校正時雙手握環在胸前</div></div>
+          <div class="sact"><button id="btnRing">連線</button><button id="btnCal" disabled>校正左右</button></div>
+          <div class="stats"><span id="stRing2" class="st"></span><span id="stCal" class="st"></span></div>
         </div>
-        <canvas id="guide" class="hidden" width="200" height="150"></canvas>
-        <div class="startRow">
-          <button id="btnStart" class="primary big">開始遊戲</button><button id="btnFull" class="ghost">全螢幕</button>
-          <span class="hint">沒有手把也可以用鍵盤玩</span>
+        <div class="srow">
+          <span class="idx">02</span>
+          <div><div class="stitle">腿部<em>左手把綁大腿</em></div><div class="snote">連線時站直不動 2 秒；校正會教你跑和跳</div></div>
+          <div class="sact"><button id="btnLeg">連線</button><button id="btnLegCal">校正跑、跳</button></div>
+          <div class="stats"><span id="stLeg2" class="st"></span><span id="stLegCal" class="st"></span></div>
+        </div>
+        <div class="srow">
+          <span class="idx">03</span>
+          <div><div class="stitle">跳躍靈敏度</div><div class="snote">誤跳太多就調低，常跳不起來就調高</div></div>
+          <div class="sact"><select id="selSens"><option value="low">低 · 少誤跳</option><option value="mid">中</option><option value="high">高 · 反應快</option></select></div>
         </div>
       </div>
-      <div>
-        <h3>怎麼玩</h3>
-        <div class="how">
-          <div class="tile"><div class="hd"><span class="e">🏃</span>跑步<kbd>W</kbd></div><p>原地跑，跑越快離屍群越遠</p></div>
-          <div class="tile"><div class="hd"><span class="e">⤴</span>跳躍<kbd>空白鍵</kbd></div><p>原地跳起來，越過路障</p></div>
-          <div class="tile"><div class="hd"><span class="e">🏹</span>蓄力<kbd>Q</kbd></div><p>往外拉健身環，拉越開箭越強</p></div>
-          <div class="tile"><div class="hd"><span class="e">💥</span>發射<kbd>E</kbd></div><p>往內壓健身環，自動瞄準最近的殭屍；滿弓是爆炸箭</p></div>
-          <div class="tile"><div class="hd"><span class="e">↔</span>左右<kbd>A</kbd><kbd>D</kbd></div><p>健身環像方向盤左右轉，閃殭屍、吃醫療包</p></div>
-          <div class="tile"><div class="hd"><span class="e">🚕</span>搶車</div><p>頭上有藍箭頭的車，開過去就上車；油只夠 20 秒</p></div>
-          <div class="tile wide"><div class="hd"><span class="e">⚔</span>血戰屍群</div><p>被追上時轉身擋 15 秒：快速拉、壓健身環連射，撐過就把屍群打退 30 m</p></div>
-          <div class="tile wide"><div class="hd"><span class="e">⑂</span>岔路</div><p>小巷路障多要一直跳；大街殭屍多要一直射；地鐵站很暗，但能甩掉屍群</p></div>
-        </div>
+      <canvas id="guide" class="hidden" width="200" height="150"></canvas>
+      <div class="cta">
+        <button id="btnStart" class="primary big">開始遊戲</button>
+        <button id="btnFull" class="ghost">全螢幕</button>
+        <button id="btnMusic" class="ghost">配樂 開</button>
       </div>
-    </div>
+      <div class="kb">沒有手把也能玩：<kbd>W</kbd>跑　<kbd>空白</kbd>跳　<kbd>Q</kbd>蓄力　<kbd>E</kbd>發射　<kbd>A</kbd><kbd>D</kbd>轉向　<kbd>M</kbd>配樂</div>
+    </section>
+
+    <section class="manual">
+      <div class="label">身體就是手把</div>
+      <div class="ctl">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="4" r="2"/><path d="M13 7l-3 5 4 3-1 6M10 12l-4 1M13 9l4 3 3-1M9 17l-3 4"/></svg>
+        <div class="what">跑步<span>原地跑</span></div><kbd>W</kbd>
+        <div class="eff">跑越快、離屍群越遠</div>
+      </div>
+      <div class="ctl">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 8l4-4 4 4M5 20h14"/></svg>
+        <div class="what">跳躍<span>原地跳起來</span></div><kbd>空白</kbd>
+        <div class="eff">越過路障</div>
+      </div>
+      <div class="ctl">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="5" ry="7"/><path d="M2 12h3M19 12h3M3.5 10l-1.5 2 1.5 2M20.5 10l1.5 2-1.5 2"/></svg>
+        <div class="what">蓄力<span>往外拉健身環</span></div><kbd>Q</kbd>
+        <div class="eff">拉越開箭越強，拉到底是滿弓</div>
+      </div>
+      <div class="ctl">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="3.2" ry="7"/><path d="M1.5 12h4M18.5 12h4M4 10l1.5 2L4 14M20 10l-1.5 2 1.5 2"/></svg>
+        <div class="what">發射<span>往內壓健身環</span></div><kbd>E</kbd>
+        <div class="eff">自動瞄準最近的殭屍；滿弓放出爆炸箭</div>
+      </div>
+      <div class="ctl" style="border-bottom:0">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 4v6M5 15l5-2M19 15l-5-2"/></svg>
+        <div class="what">轉向<span>把健身環當方向盤</span></div><kbd>A D</kbd>
+        <div class="eff">閃開殭屍、撿醫療包</div>
+      </div>
+
+      <div class="label" style="margin-top:18px">局勢</div>
+      <div class="events">
+        <div class="ev"><b><i>Ⅰ</i>血戰屍群</b><p>被追上就轉身硬擋 15 秒。快速拉、壓連射，撐過去就把屍群打退 30 m。</p></div>
+        <div class="ev"><b><i>Ⅱ</i>搶車</b><p>頭頂有藍箭頭的車，開過去就上車。健身環當方向盤，油只夠 20 秒。</p></div>
+      </div>
+      <div class="label">岔路</div>
+      <div class="routes">
+        <div class="route" style="--c:#e7a85c"><b>大街</b><p>殭屍多<br>一直射</p></div>
+        <div class="route" style="--c:#d9745a"><b>小巷</b><p>路障多<br>一直跳</p></div>
+        <div class="route" style="--c:#7fa8d8"><b>地鐵站</b><p>很暗<br>能甩掉屍群</p></div>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -202,6 +261,7 @@
       <kbd>Esc</kbd><span>繼續遊戲</span>
       <kbd>Enter</kbd><span>切換全螢幕</span>
       <span><kbd>[</kbd> <kbd>]</kbd></span><span>調整跳躍靈敏度</span>
+      <kbd>M</kbd><span>配樂開／關</span>
       <kbd>`</kbd><span>顯示感測數值</span>
     </div>
     <button id="btnResume" class="primary">繼續</button> <button id="btnQuit" class="ghost">回主選單</button>

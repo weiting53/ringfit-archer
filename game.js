@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { connectRing, connectLeg } from './joycon.js';
+import { createMusic } from './music.js';
 
 // ---------- 可調參數（依 2026-10-23 實測：全力拉約 −2000、全力壓約 +1900） ----------
 const CFG = {
@@ -17,6 +18,13 @@ const CFG = {
   freefallG: 0.6,
   jumpExitG: 0.85,
   freefallMs: 110,
+  // 2026-11-05 依 30 分鐘腿部紀錄改：真的跳騰空時加速度會掉到 0.17–0.24 G、大腿幾乎不轉（57–95 °/s）；
+  // 跑步的騰空只到 ≥0.5 G、大腿轉很快（92–196 °/s）。所以「掉得夠深＋有蹬地」50 ms 就判定（快路徑），
+  // 騰空時大腿轉太快的一律不算跳。校正 7 下跳：舊規則 6/7、延遲 113 ms；新規則 7/7、平均 79 ms
+  deepG: 0.4,         // 快路徑：騰空中最低加速度要低於這個
+  deepMs: 50,         //         而且已經騰空這麼久
+  pushFast: 0.1,      //         起跳蹬地衝量至少這麼多
+  jumpGyroMax: 160,   // 騰空期間大腿平均角速度（度/秒）超過這個 → 是跑步的步伐，不算跳
   jumpGap: 300,       // 兩次跳躍最短間隔（ms），連續快跳約 430 ms 一下
   pushMin: 0.15,      // 起跳前 0.4 秒蹬地的衝量 Σ(a−1)·dt（G·s）；跑步一步常常不到，濾掉部分誤判
   jumpGrace: 0.2,     // 路障經過後還有 0.2 秒可以跳過，補償偵測延遲
@@ -158,6 +166,7 @@ function drawGuide() {
 }
 
 // 腿部：角速度大小 → 跑步強度；失重 → 跳躍；重力方向 → 大腿角度
+let ffMin = 9, ffGyro = 0, ffN = 0;
 let gyroEma = 0, accS = 1, ffStart = 0, lastJump = 0, lastStep = 0, legStart = 0, lastFF = 0, push = 0, lastPush = 0;
 const pushBuf = []; // 最近 0.4 秒的 [時間, 加速度]，起跳瞬間算蹬地衝量
 let legLog = [], legCap = null; // 存檔用、校正時暫存 [t, 加速度, 角速度]
@@ -178,10 +187,16 @@ function onImu(ax, ay, az, gx, gy, gz) {
   if (!ffStart && accS < CFG.freefallG) {
     ffStart = now;
     push = 0; for (const [, x] of pushBuf) if (x > 1) push += (x - 1) * 0.005; // 約 200 筆/秒
-    lastPush = push;
+    lastPush = push; ffMin = accS; ffGyro = 0; ffN = 0;
   }
   else if (ffStart && accS > CFG.jumpExitG) { lastFF = now - ffStart; ffStart = 0; }
-  if (ffStart && push >= CFG.pushMin && now - ffStart > CFG.freefallMs && now - lastJump > CFG.jumpGap) { input.wantJump = true; lastJump = now; }
+  if (ffStart) {
+    ffMin = Math.min(ffMin, accS); ffGyro += g; ffN++;
+    const dur = now - ffStart, still = ffGyro / ffN < CFG.jumpGyroMax;
+    const fast = ffMin < CFG.deepG && dur > CFG.deepMs && push >= CFG.pushFast; // 掉得深：很快就能確定是跳
+    const slow = dur > CFG.freefallMs && push >= CFG.pushMin;                   // 掉得淺：等久一點再確定
+    if (still && (fast || slow) && now - lastJump > CFG.jumpGap) { input.wantJump = true; lastJump = now; }
+  }
   if (a > 1.5 && now - lastStep > 250) { lastStep = now; if (state === 'play') stats.steps++; }
   grav.lerp(new THREE.Vector3(ax, ay, az), 0.05);
   if (!standSet && now - legStart > 1500) { stand.copy(grav).normalize(); standSet = true; }
@@ -237,17 +252,31 @@ async function calibrateLeg() {
       if (!best || jumpMin - runMax > best.margin) best = { G, runMax, jumpMin, margin: jumpMin - runMax };
     }
     console.log('腿部校正', best);
+    // 每次騰空的最低加速度、平均角速度：跑和跳各取代表值，取中間當快路徑門檻
+    const flights = smp => { const out = []; let f = null;
+      for (const [t, a, g] of smp) {
+        if (!f && a < 0.6) f = { t, min: a, gs: 0, n: 0 };
+        if (f) { f.min = Math.min(f.min, a); f.gs += g; f.n++; if (a > CFG.jumpExitG) { if (t - f.t > 40) out.push({ min: f.min, gm: f.gs / f.n }); f = null; } }
+      } return out; };
+    const jf = flights(jump).sort((x, y) => x.min - y.min).slice(0, 3), rf = flights(run);
+    if (jf.length >= 3) {
+      const jMin = Math.max(...jf.map(f => f.min)), rMin = rf.length ? Math.min(...rf.map(f => f.min)) : 0.6;
+      const jG = Math.max(...jf.map(f => f.gm)), rG = rf.length ? rf.map(f => f.gm).sort((x, y) => x - y)[Math.floor(rf.length / 2)] : 200;
+      if (rMin > jMin) CFG.deepG = +clamp((jMin + rMin) / 2, 0.25, 0.5).toFixed(2);
+      if (rG > jG) CFG.jumpGyroMax = Math.round(clamp((jG + rG) / 2, 110, 240));
+      console.log('快路徑校正', { jMin, rMin, jG, rG, deepG: CFG.deepG, jumpGyroMax: CFG.jumpGyroMax });
+    }
     const mean = arr => arr.reduce((s, x) => s + x[2], 0) / Math.max(1, arr.length);
     const standG = mean(stand), runG = mean(run);
     Object.assign(CFG, { runGyroMin: Math.round(standG + (runG - standG) * 0.25), runGyroMax: Math.round(runG * 1.1) });
     if (!best || best.margin < 20) {
-      try { localStorage.setItem(LEG_KEY, JSON.stringify({ runGyroMin: CFG.runGyroMin, runGyroMax: CFG.runGyroMax })); } catch (e) {}
+      try { localStorage.setItem(LEG_KEY, JSON.stringify({ runGyroMin: CFG.runGyroMin, runGyroMax: CFG.runGyroMax, deepG: CFG.deepG, jumpGyroMax: CFG.jumpGyroMax })); } catch (e) {}
       setSt(['stLegCal'], `跑步已校正；跳躍分不太出來${best ? `（跑 ${best.runMax.toFixed(0)} ms／跳 ${best.jumpMin.toFixed(0)} ms）` : ''}，先用預設值，可以跳高一點再校正一次`, 'err');
       return;
     }
     Object.assign(CFG, { freefallG: best.G }); // 騰空時間交給靈敏度設定
-    try { localStorage.setItem(LEG_KEY, JSON.stringify({ freefallG: CFG.freefallG, runGyroMin: CFG.runGyroMin, runGyroMax: CFG.runGyroMax })); } catch (e) {}
-    setSt(['stLegCal'], `● 完成：低於 ${CFG.freefallG} G 算騰空（跑步 ${best.runMax.toFixed(0)}、跳最短 ${best.jumpMin.toFixed(0)} ms）`, 'ok');
+    try { localStorage.setItem(LEG_KEY, JSON.stringify({ freefallG: CFG.freefallG, runGyroMin: CFG.runGyroMin, runGyroMax: CFG.runGyroMax, deepG: CFG.deepG, jumpGyroMax: CFG.jumpGyroMax })); } catch (e) {}
+    setSt(['stLegCal'], `● 完成：低於 ${CFG.freefallG} G 算騰空、低於 ${CFG.deepG} G 立刻跳（跑步 ${best.runMax.toFixed(0)}、跳最短 ${best.jumpMin.toFixed(0)} ms）`, 'ok');
   } finally { $('btnLegCal').disabled = false; setGuide(null); }
 }
 $('btnLegCal').onclick = calibrateLeg;
@@ -305,6 +334,7 @@ addEventListener('keydown', e => {
     const i = clamp(order.indexOf(sensKey) + (e.code === 'BracketRight' ? 1 : -1), 0, 2);
     applySens(order[i]); flashMsg(`跳躍靈敏度：${SENS[sensKey].name}`, 1);
   }
+  if (e.code === 'KeyM') { audio(); music.toggleMute(); updateMuteUI(); if (state === 'play') flashMsg(music.muted ? '配樂關閉' : '配樂開啟', 0.8); }
   if (e.code === 'Backquote') $('debug').style.display = $('debug').style.display === 'block' ? 'none' : 'block';
   if (e.code === 'Escape') { if (state === 'play') setState('pause'); else if (state === 'pause') setState('play'); }
 });
@@ -313,7 +343,15 @@ addEventListener('mousedown', e => { if (state === 'play' && e.target.id === 'c'
 
 // ---------- 音效（WebAudio 合成，不需要音檔） ----------
 let actx = null;
-function audio() { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); return actx; }
+let music = null;
+function audio() {
+  if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); music = createMusic(actx); music.start(); updateMuteUI(); }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+// 瀏覽器規定要有使用者操作才能出聲：在選單上點任何地方就開始放配樂
+addEventListener('pointerdown', () => audio(), { once: true });
+function updateMuteUI() { const b = document.getElementById('btnMusic'); if (b) b.textContent = !music || !music.muted ? '配樂 開' : '配樂 關'; }
 function tone(type, f0, f1, dur, vol) {
   if (!actx) return;
   const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
@@ -1101,6 +1139,7 @@ function resetGame() {
 
 function setState(s) {
   state = s;
+  document.body.dataset.state = s; // 選單時 CSS 把 HUD 藏起來
   $('menu').classList.toggle('hidden', s !== 'menu');
   $('pause').classList.toggle('hidden', s !== 'pause');
   $('over').classList.toggle('hidden', s !== 'over');
@@ -1109,6 +1148,7 @@ $('btnStart').onclick = () => { audio(); toggleFullscreen(true); resetGame(); se
 $('btnAgain').onclick = () => { resetGame(); setState('play'); flashMsg('跑起來！', 1.2); };
 $('btnMenu').onclick = () => { resetGame(); setState('menu'); };
 $('btnResume').onclick = () => setState('play');
+$('btnMusic').onclick = () => { audio(); music.toggleMute(); updateMuteUI(); };
 $('btnQuit').onclick = () => { resetGame(); setState('menu'); };
 
 let msgTimer = 0;
@@ -1511,6 +1551,7 @@ function update(dt) {
       `   加速度  ${input.acc.toFixed(2)} G   大腿角度 ${input.thigh.toFixed(0)}°\n` +
       `健身環轉向 ${input.roll.toFixed(0)}°  ${steerCal.axis ? '' : '（未校正）'}\n` +
       `跳躍門檻  < ${CFG.freefallG} G 超過 ${CFG.freefallMs} ms；最近一次騰空 ${lastFF.toFixed(0)} ms、蹬地 ${lastPush.toFixed(2)}（門檻 ${CFG.pushMin}）\n` +
+      `快路徑    < ${CFG.deepG} G 且 ${CFG.deepMs} ms；最近一次最低 ${ffMin.toFixed(2)} G、大腿 ${(ffGyro / Math.max(1, ffN)).toFixed(0)} °/s（上限 ${CFG.jumpGyroMax}）\n` +
       `速度 ${speed.toFixed(1)} m/s  高度 ${py.toFixed(2)}  位置 ${px.toFixed(1)}`;
   }
 }
@@ -1519,6 +1560,7 @@ function loop() {
   const dt = Math.min(clock.getDelta(), 0.05);
   fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
   if (state !== 'pause') update(state === 'over' ? dt * 0.3 : dt);
+  if (music) music.update({ state, speed: clamp(speed / CFG.maxSpeed, 0, 1), battle: !!battle, zone: zone.key, hp });
   drawMap();
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
