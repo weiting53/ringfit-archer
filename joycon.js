@@ -11,7 +11,7 @@ function sendSub(dev, sub, expected, timeoutMsg = '手把沒有回應（timeout�
       for (const [k, v] of Object.entries(expected)) if (d[k - 1] !== v) return;
       dev.removeEventListener('inputreport', check);
       clearTimeout(timer);
-      setTimeout(resolve, 50);
+      setTimeout(() => resolve(d), 50);
     }
     dev.addEventListener('inputreport', check);
     dev.sendReport(0x01, new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, ...sub]));
@@ -32,9 +32,22 @@ async function pick(pid) {
 export async function connectRing(onStrain, onImu) {
   const dev = await pick(PID_R);
   await sendSub(dev, [0x03, 0x30], { 14: 0x03 });
-  await sendSub(dev, [0x22, 0x01], { 13: 0x80, 14: 0x22 });
-  await sendSub(dev, [0x21, 0x21, 0x01, 0x01, ...new Array(34).fill(0), 0xF3], { 14: 0x21 });
-  await sendSub(dev, [0x59], { 14: 0x59, 16: 0x20 }, '找不到健身環：把手把拔出再插緊，重新整理後再連');
+  const mcu = await sendSub(dev, [0x22, 0x01], { 14: 0x22 });
+  const hx = (d, a, b) => Array.from(d.slice(a, b), x => x.toString(16).padStart(2, '0')).join(' ');
+  let cfg = '無';
+  // MCU 剛開電時常常還沒準備好，第一次問「有沒有外接裝置」會回別的值，所以重試幾次
+  let found = false, last = [];
+  for (let i = 0; i < 8 && !found; i++) {
+    if (i) await new Promise(r => setTimeout(r, 250 + i * 100));
+    const c = await sendSub(dev, [0x21, 0x21, 0x01, 0x01, ...new Array(34).fill(0), 0xF3], { 14: 0x21 }).catch(() => null);
+    if (c) cfg = hx(c, 12, 20);
+    const d = await sendSub(dev, [0x59], { 14: 0x59 }).catch(() => null);
+    if (!d) continue;
+    last = Array.from(d.slice(13, 20), b => b.toString(16).padStart(2, '0'));
+    console.log(`健身環偵測第 ${i + 1} 次：`, last.join(' '));
+    found = d[15] === 0x20;
+  }
+  if (!found) throw new Error(`找不到健身環（MCU ${hx(mcu, 12, 14)}／設定 ${cfg}／偵測 ${last.join(' ') || '無'}）：把手把拔出再插緊，重新整理後再連`);
   await sendSub(dev, [0x5C, 0x06, 0x03, 0x25, 0x06, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x16, 0xED, 0x34, 0x36,
     0x00, 0x00, 0x00, 0x0A, 0x64, 0x0B, 0xE6, 0xA9, 0x22, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x90, 0xA8, 0xE1, 0x34, 0x36], { 14: 0x5C });
