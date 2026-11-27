@@ -1,0 +1,4 @@
+License: CC0 1.0 Universal - https://creativecommons.org/publicdomain/zero/1.0/legalcode
+Legal (from README): (c) 2017, Public. Creative Commons Zero v1.0 Universal - Microsoft for Everything
+Source: https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/BarramundiFish
+Checked 2026-11-23

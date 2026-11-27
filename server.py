@@ -36,6 +36,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/健身環測量.html"
         elif route == "/game":
             self.path = "/末日弓箭手.html" + ("?" + query if query else "")
+        elif route == "/sea":
+            self.path = "/海底亞特蘭提斯.html" + ("?" + query if query else "")
+        elif route == "/forest":
+            self.path = "/森林遺跡.html" + ("?" + query if query else "")
         return super().do_GET()
 
     def do_POST(self):
@@ -49,6 +53,9 @@ class Handler(SimpleHTTPRequestHandler):
             append(LIVE, ["wall_ms", "raw"], data)
         elif self.path == "/imu":
             append(LEG, ["wall_ms", "acc_g", "gyro_dps"], data)
+        elif self.path == "/diag":
+            with open(os.path.join(LOG_DIR, "診斷.log"), "a", encoding="utf-8") as f:
+                f.write(str(data) + "\n")
         elif self.path == "/trial":
             keys = ["id", "time", "who", "type", "base", "peak", "delta", "kg", "n"]
             append(TRIALS, keys, [[data.get(k, "") for k in keys]])

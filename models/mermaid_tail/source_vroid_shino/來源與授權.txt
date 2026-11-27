@@ -1,0 +1,4 @@
+模型：Sendagaya Shino（VRoid Studio 測試版附的預設角色）
+下載處：https://github.com/madjin/vrm-samples （vroid/beta/Sendagaya_Shino.vrm），2026-11-25 下載
+授權：檔案內的 VRM 資訊欄寫 CC0；允許任何人使用、允許商用（allowedUserName = Everyone、commercialUssageName = Allow）
+說明：.glb 是同一個檔改副檔名，給 Blender 匯入用。

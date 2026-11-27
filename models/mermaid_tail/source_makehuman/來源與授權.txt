@@ -1,0 +1,23 @@
+人魚上半身 v5（body_v5.glb）的來源與授權
+產生日期：2026-11-25，用 make_body_v5.py 產生（Blender 5.3 ＋ MPFB 2.0.18 外掛）
+
+1. 人體（身體、臉、骨架）
+   工具：MakeHuman / MPFB（Blender 官方外掛平台 https://extensions.blender.org/add-ons/mpfb/）
+   授權：MakeHuman 產生的模型為 CC0
+
+2. 膚色貼圖、眼睛、眉毛、睫毛、長髮（long01）
+   來源：makehuman_system_assets 素材包
+   下載：https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+   授權：CC0
+
+3. 運動內衣（sport-bra01）  ← 需要標示作者
+   作者：punkduck
+   來源：underwear02 素材包（punkduck_sport_bra）
+   下載：https://static.makehumancommunity.org/assets/assetpacks/underwear02.html
+   授權：CC BY 3.0（https://creativecommons.org/licenses/by/3.0/）
+   修改：遊戲裡把顏色從白色改成海水綠
+
+對外展示或發布時請標示：
+   Sport bra model by punkduck (MakeHuman Community), CC BY 3.0, recolored.
+
+素材包原檔很大（約 490 MB），沒有放進這個資料夾，放在 D:\Project\makehuman_assets。

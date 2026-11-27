@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ringbound</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@600;900&family=Noto+Sans+TC:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #f4efe4; --accent: #7ff0c8; --gold: #ffd27a; --panel: rgba(14, 20, 18, 0.72); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1210; color: var(--ink); font-family: 'Noto Sans TC', sans-serif; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .hud { position: fixed; pointer-events: none; text-shadow: 0 2px 6px rgba(0,0,0,.7); transition: opacity .4s; }
+  body.nohud .hud { opacity: 0; }
+
+  /* 左上：任務目標 */
+  #goal { top: 22px; left: 26px; max-width: 360px; font-size: 17px; line-height: 1.55; padding: 10px 16px;
+    background: linear-gradient(90deg, rgba(0,0,0,.55), rgba(0,0,0,0)); border-left: 3px solid var(--gold); }
+  #goal b { color: var(--gold); }
+
+  /* 進站時的大標題 */
+  #banner { top: 34%; left: 0; right: 0; text-align: center; opacity: 0; transform: translateY(10px); transition: opacity .8s, transform .8s; }
+  body.cine #banner { opacity: 1; transform: none; }
+  #sub { font-size: 16px; letter-spacing: .5em; color: var(--accent); }
+  #title { font-family: 'Noto Serif TC', serif; font-weight: 900; font-size: 64px; letter-spacing: .18em; margin-top: 6px; text-shadow: 0 2px 4px rgba(0,0,0,.8), 0 0 30px rgba(0,0,0,.6); }
+  #banner .line { width: 260px; height: 1px; margin: 12px auto 0; background: linear-gradient(90deg, transparent, var(--ink), transparent); }
+
+  /* 左下：雷達 */
+  #radar { bottom: 22px; left: 22px; width: 170px; height: 170px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.5)); }
+
+  /* 下方中間：教練框 */
+  #coach { bottom: 18px; right: 22px; width: min(520px, 40vw); display: flex; gap: 0;
+    background: var(--panel); border: 1px solid rgba(255,255,255,.18); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 10px 30px rgba(0,0,0,.45); backdrop-filter: blur(6px); }
+  #coachCanvas { width: 100%; height: 100%; display: block; }
+  #coachView { background: radial-gradient(circle at 50% 40%, #2a3d36, #121a17); width: 46%; aspect-ratio: 4 / 5; flex: none; border-right: 1px solid rgba(255,255,255,.12); }
+  #coachInfo { flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; text-shadow: none; }
+  #coachInfo .tag { font-size: 12px; letter-spacing: .25em; color: var(--accent); }
+  #mname { font-family: 'Noto Serif TC', serif; font-size: 26px; font-weight: 900; }
+  #muscle { font-size: 13px; opacity: .75; }
+  #rep { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: auto; }
+  #rep::before { content: '次數 '; font-size: 13px; font-weight: 400; opacity: .7; }
+  #cue { font-size: 16px; min-height: 2.6em; line-height: 1.35; color: var(--gold); }
+  .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.15); overflow: hidden; }
+  #repbar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--gold)); }
+
+  /* 右下：按鍵提示 */
+  #keys { top: 22px; right: 24px; font-size: 13px; opacity: .8; text-align: right; line-height: 1.7; }
+  kbd { display: inline-block; min-width: 1.4em; padding: 0 .35em; border: 1px solid rgba(255,255,255,.5); border-radius: 4px; font-family: inherit; text-align: center; }
+
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #0d1210; font-family: 'Noto Serif TC', serif; font-size: 22px; letter-spacing: .3em; transition: opacity 1s; }
+  body.ready #loading { opacity: 0; pointer-events: none; }
+  @media (max-width: 700px) { #coach { width: 92vw; } #radar { width: 110px; height: 110px; bottom: auto; top: 90px; } #keys { display: none; } #title { font-size: 40px; } }
+</style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud" id="goal">載入中…</div>
+<div class="hud" id="banner"><div id="sub"></div><div id="title"></div><div class="line"></div></div>
+<canvas class="hud" id="radar" width="340" height="340"></canvas>
+<div class="hud" id="coach">
+  <div id="coachView"><canvas id="coachCanvas"></canvas></div>
+  <div id="coachInfo">
+    <div class="tag">教練示範</div>
+    <div id="mname">頭後下拉</div>
+    <div id="muscle"></div>
+    <div id="cue"></div>
+    <div id="rep">— / —</div>
+    <div class="bar"><div id="repbar"></div></div>
+  </div>
+</div>
+<div class="hud" id="keys"><kbd>空白</kbd> 做完，繼續前進<br><kbd>1</kbd>–<kbd>5</kbd> 跳到第幾站　<kbd>F</kbd> 快走　<kbd>H</kbd> 隱藏介面</div>
+<div id="loading"><div style="text-align:center"><div style="font-size:54px;letter-spacing:.25em">RINGBOUND</div><div style="font-size:16px;letter-spacing:.5em;opacity:.7;margin-top:10px">THE VERDANT RUINS ・ 森林遺跡</div></div></div>
+<script type="module" src="forest.js"></script>
+</body>
+</html>

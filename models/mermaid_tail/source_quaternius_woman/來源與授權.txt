@@ -1,0 +1,6 @@
+AnimatedWoman.glb
+作者：Quaternius（https://quaternius.com/）
+來源：https://poly.pizza/m/nIItLV9nxS （Animated Woman）
+授權：CC0 1.0（公眾領域，可自由使用、修改，不需標示）
+下載日期：2026-11-24
+用途：make_body_v3.py 把它去掉腿、平滑化、加上眼睛和嘴唇，轉成 body_v3.glb（人魚上半身）。

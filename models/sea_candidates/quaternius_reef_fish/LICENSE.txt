@@ -1,0 +1,20 @@
+License: CC0 1.0 Universal (Public Domain) - https://creativecommons.org/publicdomain/zero/1.0/
+Author: Quaternius (https://quaternius.com) - attribution not required
+Source: Poly Pizza, each page shows 'Public Domain (CC0)' / 'CC0 1.0', checked 2026-11-23
+
+Clownfish.glb <- https://poly.pizza/m/769fHo3eEB
+CardinalFish.glb <- https://poly.pizza/m/YyZyVhg2Jq
+RoyalGramma.glb <- https://poly.pizza/m/e8u2OQ9Quz
+MandarinFish.glb <- https://poly.pizza/m/h6M5zlF5Yx
+MoorishIdol.glb <- https://poly.pizza/m/M0UX3rVvNX
+BlueTang.glb <- https://poly.pizza/m/TQaMo8GTJl
+Shark_reefstyle.glb <- https://poly.pizza/m/sZR8AMLMz5
+Pufferfish.glb <- https://poly.pizza/m/UKHtgpxTOk
+YellowTang.glb <- https://poly.pizza/m/CrDlkPLon0
+Lionfish.glb <- https://poly.pizza/m/czsz9Baw86
+BlackLionFish.glb <- https://poly.pizza/m/4k2s68UrSg
+CoralGrouper.glb <- https://poly.pizza/m/Q2GNw9TRzF
+Butterflyfish.glb <- https://poly.pizza/m/s2MkBeSzGy
+ZebraClownfish.glb <- https://poly.pizza/m/6jO6q4uCdh
+Cowfish.glb <- https://poly.pizza/m/VMJluStc59
+ParrotFish.glb <- https://poly.pizza/m/lj0WFfJkbb
