@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>健身環診斷</title>
+<style>
+body{background:#111;color:#ddd;font:14px/1.5 Consolas,"Microsoft JhengHei",monospace;padding:16px}
+button{font:inherit;padding:6px 12px;margin:3px;background:#333;color:#eee;border:1px solid #555;border-radius:4px;cursor:pointer}
+#hex span{display:inline-block;width:2.4em;text-align:center}
+#hex span.hot{background:#c63;color:#fff}
+#hex span.warm{background:#642}
+.idx{color:#666}
+#log{white-space:pre-wrap;color:#9c9;max-height:40vh;overflow:auto;border-top:1px solid #333;margin-top:12px;padding-top:8px}
+</style></head><body>
+<h3>健身環診斷：看封包哪裡有健身環數值</h3>
+<div>
+  <button id="bConn">1. 連線右手把並設定健身環</button>
+  <button data-imu="0">IMU 關 (0x40 00)</button>
+  <button data-imu="1">IMU 開 (0x40 01)</button>
+  <button data-imu="2">IMU 模式 02</button>
+  <button data-imu="3">IMU 模式 03</button>
+  <button data-mode="48">回報模式 30</button>
+  <button data-mode="49">回報模式 31</button>
+  <button id="bAgain">重送健身環設定 (5C/5A)</button>
+  <button id="bCopy">複製紀錄</button>
+</div>
+<p>手放開看幾秒，再<b>用力壓、拉</b>健身環。橘色＝最近 1 秒變動最大的位元組。</p>
+<div id="hex"></div>
+<div>位元組 38-39（int16，以前的健身環位置）：<b id="v38">-</b>　包數/秒：<b id="rate">-</b></div>
+<div id="log"></div>
+<script>
+const $ = id => document.getElementById(id);
+const hx = (d, a, b) => Array.from(d.slice(a, b), x => x.toString(16).padStart(2, '0')).join(' ');
+const log = m => { $('log').textContent += m + '\n'; $('log').scrollTop = 1e9; console.log(m); fetch('/diag', { method: 'POST', body: JSON.stringify(new Date().toTimeString().slice(0, 8) + ' ' + m) }).catch(() => {}); };
+let dev, cnt = 0;
+const N = 49, mins = new Array(N).fill(255), maxs = new Array(N).fill(0);
+let winStart = performance.now(), wmin = new Array(N).fill(255), wmax = new Array(N).fill(0), spread = new Array(N).fill(0);
+
+function sendSub(sub, check, ms = 3000) {
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => { dev.removeEventListener('inputreport', f); rej(new Error('timeout ' + sub[0].toString(16))); }, ms);
+    function f(e) {
+      if (e.reportId !== 0x21) return;
+      const d = new Uint8Array(e.data.buffer);
+      if (d[13] !== check) return;
+      dev.removeEventListener('inputreport', f); clearTimeout(t); setTimeout(() => res(d), 50);
+    }
+    dev.addEventListener('inputreport', f);
+    dev.sendReport(0x01, new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, ...sub]));
+  });
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function step(name, sub) {
+  try { const d = await sendSub(sub, sub[0]); log(`${name}: ${hx(d, 12, 40)}`); return d; }
+  catch (e) { log(`${name}: ${e.message}`); return null; }
+}
+async function ringSetup() {
+  await step('0x22 MCU 開', [0x22, 0x01]); await wait(500);
+  let ok = false;
+  for (let i = 0; i < 12 && !ok; i++) {
+    if (i % 3 === 0) { await step('0x21 MCU 設定', [0x21, 0x21, 0x01, 0x01, ...new Array(34).fill(0), 0xF3]); await wait(200); }
+    const d = await step(`0x59 偵測 #${i + 1}`, [0x59]);
+    ok = !!d && d[15] === 0x20; if (!ok) await wait(400);
+  }
+  log(ok ? '>> 偵測到健身環' : '>> 偵測不到健身環');
+  await step('0x5C', [0x5C, 0x06, 0x03, 0x25, 0x06, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x16, 0xED, 0x34, 0x36,
+    0x00, 0x00, 0x00, 0x0A, 0x64, 0x0B, 0xE6, 0xA9, 0x22, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x90, 0xA8, 0xE1, 0x34, 0x36]);
+  await step('0x5A', [0x5A, 0x04, 0x01, 0x01, 0x02]);
+}
+$('bConn').onclick = async () => {
+  const [d] = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e, productId: 0x2007 }] });
+  if (!d) return; dev = d; if (!dev.opened) await dev.open();
+  log('已開啟 ' + dev.productName);
+  dev.addEventListener('inputreport', onRep);
+  await step('0x03 回報模式 30', [0x03, 0x30]);
+  await step('0x40 IMU 開', [0x40, 0x01]);
+  await ringSetup();
+  log('設定完成。現在壓、拉健身環，看哪些位元組變色');
+};
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => dev && step('0x03 回報模式 ' + (+b.dataset.mode).toString(16), [0x03, +b.dataset.mode]));
+document.querySelectorAll('[data-imu]').forEach(b => b.onclick = () => dev && step('0x40 IMU ' + b.dataset.imu, [0x40, +b.dataset.imu]));
+$('bAgain').onclick = () => dev && ringSetup();
+$('bCopy').onclick = () => navigator.clipboard.writeText($('log').textContent + '\n最近封包: ' + $('hex').dataset.last);
+
+const spans = [];
+for (let i = 0; i < N; i++) { const s = document.createElement('span'); s.title = i; $('hex').appendChild(s); spans.push(s); if (i % 12 === 11) $('hex').appendChild(document.createElement('br')); }
+let lastDraw = 0, lastId = 0, lastSig = '';
+function onRep(e) {
+  if (e.reportId !== 0x30 && e.reportId !== 0x31) return;
+  cnt++; lastId = e.reportId;
+  const d = new Uint8Array(e.data.buffer);
+  for (let i = 0; i < N && i < d.length; i++) { wmin[i] = Math.min(wmin[i], d[i]); wmax[i] = Math.max(wmax[i], d[i]); }
+  const now = performance.now();
+  if (now - winStart > 1000) {
+    for (let i = 0; i < N; i++) { spread[i] = wmax[i] - wmin[i]; wmin[i] = 255; wmax[i] = 0; }
+    $('rate').textContent = cnt; cnt = 0; winStart = now;
+    // 每秒記下 12 之後有變動的位元組（0-11 是計時器、按鍵、搖桿）與是否全為 0
+    const moving = []; for (let i = 12; i < N; i++) if (spread[i] > 3) moving.push(`${i}(${spread[i]})`);
+    const nz = Array.from(d.slice(12, N)).some(x => x);
+    const v38 = new DataView(e.data.buffer).getInt16(38, true);
+    const sig = `封包0x${lastId.toString(16)} 12之後${nz ? '有值' : '全0'} 變動:${moving.join(' ') || '無'}`;
+    if (sig !== lastSig) { log(`[${(now / 1000).toFixed(0)}s] ${sig}  int16@38=${v38}`); lastSig = sig; }
+  }
+  if (now - lastDraw > 100) {
+    lastDraw = now;
+    for (let i = 0; i < N && i < d.length; i++) {
+      spans[i].textContent = d[i].toString(16).padStart(2, '0');
+      spans[i].className = spread[i] > 40 ? 'hot' : spread[i] > 8 ? 'warm' : '';
+    }
+    $('hex').dataset.last = hx(d, 0, N);
+    $('v38').textContent = new DataView(e.data.buffer).getInt16(38, true);
+  }
+}
+</script></body></html>

@@ -317,6 +317,21 @@ python -X utf8 server.py
 
 > 健身環原始值換算成牛頓或公斤沒有公開資料，各台的靜止值也不同（看過 2257、3363）。所以這裡只看相對變化，不當作力量測量。
 
+### 體重計校正（2026-11-10 加入）
+
+把健身環直立壓在體重計上，就能把「偏移」換算成 kg：
+
+1. 按「校正：壓體重計」（或 <kbd>C</kbd>）→ 倒數 3 秒 → 壓住保持穩定，同時看體重計數字。
+2. 量完畫面會要你輸入體重計讀數 kg，按 <kbd>Enter</kbd> 存檔（<kbd>Esc</kbd> 捨棄）。
+3. 不同力道重複幾次（建議 8～10 點、由輕到重），頁面會即時算線性回歸
+   `kg = a·偏移 + b`，顯示 R² 和校正曲線圖，之後「即時估計 kg」卡片會直接顯示換算值。
+4. 環自身重量（含 Joy-Con 約 0.5 kg）是常數，會被回歸的截距 b 吸收；
+   要算「手實際壓的力」就用回歸值再減去空環放在體重計上的讀數。
+
+另外 `ringcon_log.py` 是純 Python（hidapi）直讀藍牙的備用工具，不經瀏覽器，
+但只能讀到 1 byte 的粗略 flex 值（靜止 10、全壓 20），解析度遠低於 WebHID 的 16-bit 原始值，
+平常用不到，留著當 WebHID 失效時的診斷用。
+
 ## 開發用網址參數
 
 給截圖或除錯用，加在 `/game` 後面，例如 `/game?autotest=6&charge&view=close`。
@@ -352,7 +367,7 @@ python -X utf8 server.py
 | `jumpGyroMax` | 160 | 騰空時大腿角速度上限，超過算跑步（°/s） |
 | `jumpGap`、`jumpGrace` | 300、0.2 | 兩次跳躍最短間隔（ms）、路障過後還能跳的時間（秒） |
 | `maxSpeed` | 14 | 遊戲中最快速度（m/s） |
-| `steerDead`、`steerFull`、`steerRate` | 10、40、3 | 轉向的死區、轉到底的角度、跟隨速度 |
+| `steerDead`、`steerFull`、`steerRate` | 5、25、6 | 轉向的死區、轉到底的角度、跟隨速度 |
 
 校正結果存在 localStorage 的 `ringgame_leg_cfg_v3`。要清掉重來，在瀏覽器開發者工具執行 `localStorage.clear()`。
 
@@ -364,8 +379,9 @@ python -X utf8 server.py
 ├─ game.js             遊戲本體：輸入、感測判斷、校正、場景、主角、殭屍、關卡、鏡頭
 ├─ music.js            程序化配樂（WebAudio 合成）
 ├─ joycon.js           WebHID 連 Joy-Con：健身環形變值、IMU
-├─ 健身環測量.html     測量工具
+├─ 健身環測量.html     測量工具（含體重計校正）
 ├─ server.py           本機伺服器：提供網頁＋把資料存成 CSV
+├─ ringcon_log.py      備用：Python 直讀藍牙 flex 值（粗解析度，診斷用）
 ├─ models/             KayKit CC0 模型和授權檔
 │  ├─ chars/           主角、骷髏敵人（glb，含動畫）
 │  └─ city/            大樓、車、路燈、雜物（gltf）

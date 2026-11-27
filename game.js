@@ -29,9 +29,9 @@ const CFG = {
   pushMin: 0.15,      // 起跳前 0.4 秒蹬地的衝量 Σ(a−1)·dt（G·s）；跑步一步常常不到，濾掉部分誤判
   jumpGrace: 0.2,     // 路障經過後還有 0.2 秒可以跳過，補償偵測延遲
   maxSpeed: 14,       // 遊戲中最快速度（m/s）
-  steerDead: 10,      // 健身環轉向：轉超過 10° 才開始移動
-  steerFull: 40,      //             轉到 40° 移到最邊
-  steerRate: 3,       //             跟上目標位置的速度（越小越鈍）
+  steerDead: 5,       // 健身環轉向：轉超過 5° 才開始移動
+  steerFull: 25,      //             轉到 25° 移到最邊
+  steerRate: 6,       //             跟上目標位置的速度（越小越鈍）
 };
 // 腿部校正過的門檻存在瀏覽器裡，下次開遊戲沿用
 const LEG_KEY = 'ringgame_leg_cfg_v3'; // v1、v2 是舊的跳躍判斷，不再沿用
@@ -75,6 +75,7 @@ try {
   if (sc) { steerCal.g0 = new THREE.Vector3(...sc.g0); steerCal.axis = new THREE.Vector3(...sc.axis); }
 } catch (e) {}
 function onRingImu(ax, ay, az) {
+  if (ax === 0 && ay === 0 && az === 0) return;   // IMU 沒開時整包都是 0
   input.ringImu = true;
   ringG.lerp(new THREE.Vector3(ax, ay, az), 0.08);
   if (steerCal.axis) {
@@ -88,9 +89,16 @@ function calibrateSteer() {
   setTimeout(() => {
     steerCal.g0 = ringG.clone().normalize(); steerCal.axis = null;
     setSt(['stCal'], '現在把環往右轉（像方向盤右轉）'); setGuide('ringRight');
+    const t0 = performance.now();
     const t = setInterval(() => {
       const g = ringG.clone().normalize();
-      if (THREE.MathUtils.radToDeg(g.angleTo(steerCal.g0)) > 25) {
+      const ang = THREE.MathUtils.radToDeg(g.angleTo(steerCal.g0));
+      if (performance.now() - t0 > 10000) {
+        clearInterval(t); setGuide(null);
+        setSt(['stCal'], `沒偵測到轉動（只轉了 ${ang.toFixed(0)}°，要 20°）。再按一次，轉大一點`, 'err');
+        return;
+      }
+      if (ang > 20) {
         clearInterval(t);
         steerCal.axis = steerCal.g0.clone().cross(g).normalize();
         try { localStorage.setItem(STEER_KEY, JSON.stringify({ g0: steerCal.g0.toArray(), axis: steerCal.axis.toArray() })); } catch (e) {}
