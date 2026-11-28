@@ -42,25 +42,19 @@ const flat = new THREE.CatmullRomCurve3(PATH_XZ.map(([x, z]) => new THREE.Vector
 const PS = flat.getSpacedPoints(500);
 const END = PS[PS.length - 1], END_DIR = END.clone().sub(PS[PS.length - 8]).normalize();
 
-// 一輪 15 站：強化、強化、伸展 穿插。kind 決定這站的場景互動（fish/shark/current/temple/gate 是大場景，其他是小機關）
+// 一趟 8 段，沒有停下來的關卡：每做完一下動作，人魚就往前游一段，做完這段的次數剛好游到目標
+// kind 決定目標的場景互動（fish/shark/current/temple/gate 是大場景，其他是小機關）
 const STATIONS = [
-  { name: '珊瑚花園', kind: 'fish', goal: '把環網往下拉，撈起魚群', move: 'pulldown' },
-  { name: '海帶迴廊', kind: 'lantern', goal: '往前推開海帶，點亮海燈', move: 'worm' },
-  { name: '鯨歌海螺', kind: 'lantern', goal: '側頭貼近海螺，聽鯨魚唱歌', move: 'upperTrap' },
-  { name: '鯊影巡游', kind: 'shark', goal: '鯊魚靠近了！手舉高、把環撐大，嚇退牠', move: 'trap' },
-  { name: '氣泡泉', kind: 'geyser', goal: '往下壓機關，噴出氣泡柱', move: 'press' },
-  { name: '低矮拱門', kind: 'lantern', goal: '低頭穿過珊瑚拱門', move: 'suboccipital' },
-  { name: '巨蚌之床', kind: 'clam', goal: '手在環裡往外撐，撬開大蚌殼', move: 'rotator' },
-  { name: '沉船錨鏈', kind: 'lantern', goal: '拉下錨鏈，點亮沉船的燈', move: 'pulldown' },
-  { name: '亂流峽谷', kind: 'current', goal: '亂流來襲！穩住環，仰頭追著水母的光', move: 'scm' },
-  { name: '海草森林', kind: 'lantern', goal: '往前推開海草，點亮海燈', move: 'worm' },
-  { name: '沉沒神殿', kind: 'temple', goal: '把環舉過頭頂，點亮神殿', move: 'trap' },
-  { name: '岩縫海流', kind: 'lantern', goal: '側彎身體，順著海流滑過岩縫', move: 'lateral' },
-  { name: '海底火山口', kind: 'geyser', goal: '壓住機關，噴出氣泡柱', move: 'press' },
-  { name: '珍珠之床', kind: 'clam', goal: '撬開最大的蚌殼', move: 'rotator' },
-  { name: '亞特蘭提斯之門', kind: 'gate', goal: '挺胸抬頭，看城門打開', move: 'chestOpen' },
+  { name: '珊瑚花園', kind: 'fish', hint: '靠近魚群了！每拉一下環網，就撈到一隻小魚', goal: '把環網往下拉，撈起魚群', move: 'pulldown' },
+  { name: '海帶迴廊', kind: 'lantern', hint: '海帶擋住路，每往前推一下，就穿過一段海帶', goal: '往前推開海帶，游向海燈', move: 'worm' },
+  { name: '氣泡泉', kind: 'geyser', hint: '腳下有機關，每壓一下，氣泡柱就噴一次', goal: '往下壓機關，噴出氣泡柱', move: 'press' },
+  { name: '鯊影巡游', kind: 'shark', hint: '鯊魚在身邊繞圈，環撐得越高越大，牠就游得越遠', goal: '鯊魚靠近了！手舉高、把環撐大，嚇退牠', move: 'trap' },
+  { name: '巨蚌之床', kind: 'clam', hint: '蚌殼裡有大珍珠，每往外撐一下，殼就開大一點', goal: '手在環裡往外撐，撬開大蚌殼', move: 'rotator' },
+  { name: '沉沒神殿', kind: 'temple', hint: '石柱倒在路上，側彎停住，就能從旁邊滑過去', goal: '側彎身體，從倒下的石柱旁滑過', move: 'lateral' },
+  { name: '亂流峽谷', kind: 'current', hint: '水母的光在頭頂，仰頭停住，就不會被亂流沖走', goal: '亂流來襲！穩住環，仰頭追著水母的光', move: 'scm' },
+  { name: '亞特蘭提斯之門', kind: 'gate', hint: '城門就在前面，挺胸停住，門會慢慢打開', goal: '挺胸抬頭，看城門打開', move: 'chestOpen' },
 ];
-STATIONS.forEach((s, i) => { s.u = 0.05 + i * 0.9 / (STATIONS.length - 1); s.set = ['fish', 'shark', 'current', 'temple', 'gate'].includes(s.kind); });
+STATIONS.forEach((s, i) => { s.u = (i + 1) / STATIONS.length * 0.95; s.set = ['fish', 'shark', 'current', 'temple', 'gate'].includes(s.kind); });
 const ST = k => STATIONS.find(s => s.kind === k);
 for (const s of STATIONS) { s.p = flat.getPointAt(s.u); s.t = flat.getTangentAt(s.u); s.r = new THREE.Vector3(-s.t.z, 0, s.t.x); }
 
@@ -461,6 +455,8 @@ function updateSchools(t) {
       const lag = 0.02 * (i % 7);
       SP.copy(lead).add(f.off).addScaledVector(vel, -lag * 20).add(new THREE.Vector3(Math.sin(t * 0.7 + f.ph) * 0.6, Math.sin(t * 0.9 + f.ph * 2) * 0.4, Math.cos(t * 0.6 + f.ph) * 0.6));
       if (sc.pull) SP.lerp(sc.pull, sc.pullK);
+      // 撈到的小魚：繞著人魚游，跟著她走
+      if (f.caught && sc.hero) { const b = t * 1.6 + f.caught * 1.3; SP.copy(sc.hero).add(new THREE.Vector3(Math.cos(b) * 1.1, 0.9 + Math.sin(b * 2) * 0.25, Math.sin(b) * 1.1)); }
       SQ.setFromUnitVectors(SZ, SD.copy(vel).add(new THREE.Vector3(Math.cos(t + f.ph) * 0.15, 0, Math.sin(t + f.ph) * 0.15)).normalize());
       SM.compose(SP, SQ, SS.setScalar(f.sc)); sc.im.setMatrixAt(i, SM);
     });
@@ -832,6 +828,15 @@ async function loadBody(skinMat) {
           m.transparent = false; m.depthWrite = true; m.alphaTest = 0;   // 匯出時被標成半透明，會看穿到頭的內側，全部改回不透明
           if (m.map) { m.emissiveMap = m.map; m.emissive = new THREE.Color(n.includes('body') ? 0x8a6a5a : 0x666666); }
           if (/long01|eyebrow|eyelash/.test(n)) { m.alphaTest = 0.3; m.side = THREE.DoubleSide; }
+          // 身體在魚尾上緣以下的部分不畫（藏在魚尾裡；不然動作時臀部會從縫裡穿出來）
+          if (n.includes('body')) m.onBeforeCompile = sh => {
+            sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vBindZ;').replace('#include <begin_vertex>', `#include <begin_vertex>
+vBindZ = position.z;
+// 耳朵往頭內收：原本耳朵外緣離頭髮內側不到 5 mm，髮絲縫隙會透出一片白白的耳朵
+if (position.z > 0.585 && position.z < 0.69 && position.y > -0.12 && position.y < -0.015 && abs(position.x) > 0.068)
+  transformed.x = sign(position.x) * (0.068 + (abs(position.x) - 0.068) * 0.25);`);
+            sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBindZ;').replace('void main() {', 'void main() {\n  if (vBindZ < -0.035) discard;');
+          };
           if (n.includes('sport_bra')) { m.color.set(0x2fc4c0); m.emissive = new THREE.Color(0x0e4a4a); m.roughness = 0.5; }   // 運動內衣染成海水綠
         } else if (V4) {   // 原模型的貼圖照用；水裡偏暗，用同一張貼圖補一點自發光
           const m = o.material;
@@ -1035,8 +1040,19 @@ async function loadBody(skinMat) {
     mer.hair = []; mer.arms = [];
     hero.add(root);
     // 頭的碰撞球（環不能穿過頭）：球心記在 Head 骨頭的座標裡，頭轉動時跟著走
-    const headC = B.Head.worldToLocal(root.localToWorld(V5 ? new THREE.Vector3(0, -0.058, 0.69) : V4 ? new THREE.Vector3(0, -0.02, 0.675) : new THREE.Vector3(0, 0.03, 0.7)));
-    mer.rig = { B, rest, L1, L2, root, ring, up: 0, v3: V3, hairB, headC, headR: V5 ? 0.17 : V4 ? 0.2 : 0.19 };
+    // 環的碰撞球（環不能穿過頭和頭髮）：模型座標（z 頭、-y 前、+y 背），每顆球綁在一根骨頭上跟著動
+    // v5 的長髮從頭頂垂到腰、貼在背後（y 0.04~0.08），所以頸後和上背也要擋，不然環拉到頭後會穿過頭髮
+    const SPH = V5 ? [
+      ['Head', 0, -0.085, 0.68, 0.13], ['Head', 0, -0.03, 0.63, 0.115],
+      ['Neck', 0, 0.0, 0.55, 0.095], ['Neck', 0.075, 0.0, 0.57, 0.085], ['Neck', -0.075, 0.0, 0.57, 0.085], ['Chest', 0.06, -0.035, 0.46, 0.115], ['Chest', -0.06, -0.035, 0.46, 0.115],
+      ['Chest', 0.06, -0.04, 0.35, 0.115], ['Chest', -0.06, -0.04, 0.35, 0.115],
+      // 胸前、腹部、腰（旋轉肌群、毛毛蟲這類環在身前的動作，環不能套進肚子）
+      ['Chest', 0.07, -0.11, 0.33, 0.1], ['Chest', -0.07, -0.11, 0.33, 0.1],
+      ['Spine', 0.06, -0.08, 0.2, 0.1], ['Spine', -0.06, -0.08, 0.2, 0.1],
+      ['Spine', 0.06, -0.075, 0.08, 0.1], ['Spine', -0.06, -0.075, 0.08, 0.1],
+    ] : V4 ? [['Head', 0, -0.02, 0.675, 0.2]] : [['Head', 0, 0.03, 0.7, 0.19]];
+    const coll = SPH.map(([bn, x, y, z, rad]) => ({ b: B[bn], c: B[bn].worldToLocal(root.localToWorld(new THREE.Vector3(x, y, z))), r: rad }));
+    mer.rig = { B, rest, L1, L2, root, ring, up: 0, v3: V3, hairB, coll };
   } catch (e) { console.warn('body.glb 載入失敗，用程序化上半身', e); }
 }
 function setDelta(r, name, R) {
@@ -1058,6 +1074,9 @@ const strokeCurve = new THREE.CatmullRomCurve3(STROKE.map(p => new THREE.Vector3
 const RM = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2), RMi = RM.clone().invert();
 const mapQ = q => RM.clone().multiply(q).multiply(RMi);
 const ID = new THREE.Quaternion(), C_SH = new THREE.Vector3(0, 0.33, 0);
+// 人魚手上的環照真實比例縮小：健身環直徑約 30 cm、手臂（肩到腕）約 55 cm；教練框的環是直徑≈手臂長，所以乘 0.6
+// 握在環上的手跟著往環中心收（教練框的環不變）；?ringf=1 退回原大小
+const RING_F = Q.has('ringf') ? +Q.get('ringf') : 0.6;
 const _hq = new THREE.Quaternion(), _he = new THREE.Euler(), ID_V = new THREE.Vector3();
 function poseRig(t, swimming, cp) {
   const r = mer.rig; if (!r || Q.has('rest')) return;
@@ -1082,24 +1101,32 @@ function poseRig(t, swimming, cp) {
   const A = SH.L.clone().add(SH.R).multiplyScalar(0.5), k = (r.L1 + r.L2) / 0.55;
   const fromCoach = v => v.clone().sub(C_SH).applyQuaternion(RM).multiplyScalar(k).applyQuaternion(Tc).add(A);
   // 環是實體：先算出教練給的環的位置，環的任何一段如果進到頭的球裡，就把整個環（連同兩隻手）推出去
-  const ringC = fromCoach(cp.ringPos), ringQ = Tc.clone().multiply(mapQ(cp.ringQ)), rs = cp.ringScale, push = new THREE.Vector3();
-  if (r.headC) {
-    const hc = r.root.worldToLocal(r.B.Head.localToWorld(r.headC.clone())), qi = ringQ.clone().invert();
-    const ax = 0.26 * k * Math.max(0.3, rs.x), az = 0.26 * k * rs.y;
-    for (let it = 0; it < 3; it++) {
-      const v = hc.clone().sub(ringC).sub(push).applyQuaternion(qi), a = Math.atan2(v.z / az, v.x / ax);
-      const d = new THREE.Vector3(ax * Math.cos(a), 0, az * Math.sin(a)).sub(v), dist = d.length();
-      if (dist >= r.headR || dist < 1e-5) break;
-      push.add(d.multiplyScalar((r.headR - dist) / dist).applyQuaternion(ringQ));
+  const ringC = fromCoach(cp.ringPos), ringC0 = ringC.clone(), ringQ = Tc.clone().multiply(mapQ(cp.ringQ)), rs = cp.ringScale, push = new THREE.Vector3();
+  if (r.coll) {
+    // 環上取 48 個點（含環管粗細），找陷進碰撞球最深的那一點，把整個環沿球的法線推出去；重複幾次直到都在外面
+    const ax = 0.26 * k * RING_F * Math.max(0.3, rs.x), az = 0.26 * k * RING_F * rs.y, tube = 0.016 * k + 0.012;
+    const C = r.coll.map(o => ({ c: r.root.worldToLocal(o.b.localToWorld(o.c.clone())), r: o.r + tube }));
+    const pts = []; for (let i = 0; i < 48; i++) { const a = i / 48 * Math.PI * 2; pts.push(new THREE.Vector3(ax * Math.cos(a), 0, az * Math.sin(a)).applyQuaternion(ringQ).add(ringC)); }
+    for (let it = 0; it < 8; it++) {
+      let best = 0, bv = null;
+      for (const p of pts) for (const o of C) {
+        const d = _v.copy(p).add(push).sub(o.c), dist = d.length(), pen = o.r - dist;
+        if (pen > best) { best = pen; bv = (dist > 1e-5 ? d.clone().divideScalar(dist) : new THREE.Vector3(0, 1, 0)).multiplyScalar(pen + 0.002); }
+      }
+      if (!bv) break;
+      push.add(bv);
     }
-    r.push = (r.push || new THREE.Vector3()).lerp(push, 0.35);   // 平滑一下，不要抖
-    ringC.add(r.push);
+    r.push = push;
+    ringC.add(push);
   }
   for (const [n, s] of [['L', 1], ['R', -1]]) {
     const S = SH[n];
     const ph = ((t / 2.6) % 1 + 1) % 1, sp = strokeCurve.getPoint(ph);
     const swimT = S.clone().add(new THREE.Vector3(sp.x * s, sp.y, sp.z));
-    const T = swimT.lerp(fromCoach(cp[n]).add(r.push || ID_V), up);
+    // 手如果是握在環上（離環中心約一個半徑），跟著環縮小往中心收
+    const hc = fromCoach(cp[n]), dh = hc.clone().sub(ringC0), R0 = 0.26 * k * (rs.x + rs.y) / 2;
+    if (dh.length() > R0 * 0.6 && dh.length() < R0 * 1.4) hc.copy(ringC0).addScaledVector(dh, RING_F);
+    const T = swimT.lerp(hc.add(r.push || ID_V), up);
     const pole = new THREE.Vector3(s, 0.5, -0.2).lerp(cp['pole' + n].clone().applyQuaternion(RM).applyQuaternion(Tc), up);
     const [E, W] = ik(S, T, pole, r.L1, r.L2);
     const du = E.clone().sub(S).normalize(), df = W.clone().sub(E).normalize();
@@ -1115,25 +1142,78 @@ function poseRig(t, swimming, cp) {
     r.ring.position.copy(ringC);
     r.ring.quaternion.copy(ringQ);
     const sc = cp.ringScale;
-    r.ring.scale.set(Math.max(0.3, sc.x), 1, sc.y).multiplyScalar(k * Math.min(1, (up - 0.85) * 8));
+    r.ring.scale.set(Math.max(0.3, sc.x), 1, sc.y).multiplyScalar(k * RING_F * Math.min(1, (up - 0.85) * 8));
   }
 }
 // Blender 做的尾巴（models/mermaid_tail/tail.glb，原檔 tail.blend 可以直接改）；載入失敗就留程序化的
+// 魚尾上緣接 v5 身體：身體在腰這段前後不對稱（肚子在前、背很平），原本的魚尾是圓的、中心偏後，側面會凸出一圈唇邊。
+// 把魚尾最上面 0.4 的截面一段一段改成跟身體一樣（大 5% 包住身體下緣），再往下慢慢回到原本的形狀。
+// 身體截面是量 body_v5.glb 得到的：[z, 半寬 x, 前緣 y, 後緣 y]
+const WAIST = [[-0.104, 0.165, -0.16, 0.075], [-0.08, 0.186, -0.163, 0.066], [-0.05, 0.177, -0.166, 0.056], [-0.02, 0.169, -0.175, 0.039], [0, 0.161, -0.175, 0.029]];
+function waistAt(z) {
+  if (z <= WAIST[0][0]) return WAIST[0];
+  for (let i = 1; i < WAIST.length; i++) if (z <= WAIST[i][0]) { const a = WAIST[i - 1], b = WAIST[i], t = (z - a[0]) / (b[0] - a[0]); return a.map((v, j) => lerp(v, b[j], t)); }
+  return WAIST[WAIST.length - 1];
+}
+function fitTailToBody(parts) {
+  // 用魚身（第一個、最大的網格）算每個高度原本的截面
+  let main = parts[0]; for (const g of parts) if (g.attributes.position.count > main.attributes.position.count) main = g;
+  const bins = new Map(), key = z => Math.round(z * 100);
+  const P = main.attributes.position;
+  for (let i = 0; i < P.count; i++) {
+    const k = key(P.getZ(i)); let b = bins.get(k); if (!b) bins.set(k, b = [1e9, -1e9, 1e9, -1e9]);
+    b[0] = Math.min(b[0], P.getX(i)); b[1] = Math.max(b[1], P.getX(i)); b[2] = Math.min(b[2], P.getY(i)); b[3] = Math.max(b[3], P.getY(i));
+  }
+  const orig = z => { for (let d = 0; d < 6; d++) for (const s of [0, 1, -1]) { const b = bins.get(key(z) + s * d); if (b) return b; } return null; };
+  const TOP = -0.4;
+  for (const g of parts) {
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const z = p.getZ(i); if (z < TOP) continue;
+      const o = orig(Math.max(z, -0.104)); if (!o) continue;
+      const ox = (o[1] - o[0]) / 2, oc = (o[2] + o[3]) / 2, oy = (o[3] - o[2]) / 2;
+      const w = THREE.MathUtils.smoothstep(z, TOP, -0.104);
+      const t = waistAt(z), tx = t[1] * 1.05, tc = (t[2] + t[3]) / 2, ty = (t[3] - t[2]) / 2 * 1.06;
+      p.setX(i, p.getX(i) / ox * lerp(ox, tx, w));
+      p.setY(i, lerp(oc, tc, w) + (p.getY(i) - oc) / oy * lerp(oy, ty, w));
+    }
+    p.needsUpdate = true; g.computeVertexNormals();
+  }
+}
+// 腰帶：沿魚尾上緣一圈珍珠帶（蓋住魚尾跟身體的接縫），形狀照腰的截面（前面肚子、後面平背）
+function waistBand() {
+  const t = waistAt(0), cx = t[1] * 1.07, cy = (t[2] + t[3]) / 2, ry = (t[3] - t[2]) / 2 * 1.1;
+  const N = 96, pts = [];
+  for (let i = 0; i < N; i++) { const a = i / N * Math.PI * 2; pts.push(new THREE.Vector3(cx * Math.cos(a), cy + ry * Math.sin(a), -0.012)); }
+  const path = new THREE.CatmullRomCurve3(pts, true);
+  const grp = new THREE.Group();
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0x1b8f96, roughness: 0.35, metalness: 0.4, emissive: 0x06363a, emissiveIntensity: 0.6 });
+  const band = new THREE.Mesh(new THREE.TubeGeometry(path, 160, 0.016, 10, true), bandMat); band.scale.set(1, 1, 1.8); grp.add(band);
+  const pearlMat = new THREE.MeshStandardMaterial({ color: 0xf4ead8, roughness: 0.22, metalness: 0.3, emissive: 0x3a342a, emissiveIntensity: 0.5 });
+  const pearlG = new THREE.SphereGeometry(0.0115, 12, 10), M = 44, pearls = new THREE.InstancedMesh(pearlG, pearlMat, M), mx = new THREE.Matrix4();
+  for (let i = 0; i < M; i++) { const p = path.getPointAt(i / M), o = p.clone().sub(new THREE.Vector3(0, cy, p.z)).normalize().multiplyScalar(0.012); mx.makeTranslation(p.x + o.x, p.y + o.y, 0.008); pearls.setMatrixAt(i, mx); }
+  grp.add(pearls);
+  grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return grp;
+}
 async function loadTail() {
   try {
     const gl = await new GLTFLoader().loadAsync('models/mermaid_tail/tail.glb');
     const g = new THREE.Group();
+    const FIT = !Q.has('v4') && !Q.has('v3') && !Q.has('v2') && !Q.has('rawtail'), parts = [];
     const box = new THREE.Box3();
     gl.scene.traverse(o => {
       if (!o.isMesh) return;
       o.updateWorldMatrix(true, false);
       const geo = o.geometry.clone().applyMatrix4(o.matrixWorld);
+      if (FIT) parts.push(geo);
       geo.computeBoundingBox(); box.union(geo.boundingBox);
       const isScale = (o.material && o.material.name === 'Scales');
       const m = new THREE.Mesh(geo, isScale ? mer.tailMat : mer.finMat);
       m.castShadow = isScale; m.renderOrder = isScale ? 0 : 1;
       g.add(m);
     });
+    if (FIT) { fitTailToBody(parts, gl); g.add(waistBand()); }
     mer.tailLen.value = Math.max(1, -box.min.z);
     mer.tailMat.map.repeat.set(5, 12);
     hero.remove(mer.tailMesh);
@@ -1251,19 +1331,31 @@ const auto = !Q.has('manual'), SPEED = 2.6, pathLen = curve.getLength();
 const $ = id => document.getElementById(id);
 const ui = { goal: $('goal'), title: $('title'), sub: $('sub'), rep: $('rep'), cue: $('cue'), mname: $('mname'), muscle: $('muscle'), bar: $('repbar'), pearls: $('pearls'), prog: $('prog'), toast: $('toast') };
 const LOG = new Map();            // 動作 key → { sets, reps, holdSec }
-const game = { pearls: 0, stations: 0, friends: 0 };
+const game = { pearls: 0, stations: 0, friends: 0, fish: 0 };
+let lastDone = 0, hintT = 0;
+const hintEl = document.getElementById('hint');
+// 底部遊玩提示：說明這段的動作怎麼影響遊戲；有事情發生時短暫換成回饋
+function hint(html, flash = 0) { hintEl.innerHTML = html; hintT = flash; hintEl.classList.toggle('flash', flash > 0); }
+// 做完一下的遊戲回饋（目前：魚群那段每拉一下撈到一隻小魚）
+function onRepDone(s) {
+  if (s.kind === 'fish' && s.school) {
+    const f = s.school.fish.find(f => !f.caught); if (f) f.caught = ++game.fish;
+    hint(`撈到第 <b>${game.fish}</b> 隻小魚！`, 1.6);
+  }
+}
 const nextStation = () => STATIONS.findIndex((s, i) => i > stationIdx);
 function toast(html) { ui.toast.innerHTML = html; ui.toast.classList.remove('show'); void ui.toast.offsetWidth; ui.toast.classList.add('show'); }
 function arrive(i) {
   stationIdx = i; mode = 'station'; waitT = 0; doneT = -1;
   const s = STATIONS[i], m = MOVES[s.move];
+  s.startU = u;                    // 從這裡開始，每做一下往目標游一段
+  lastDone = 0; hint(s.hint);
   if (s.reset) s.reset();
   s.logged = false;
   coach.setMove(m); coach.setActive(true);
   reps = []; drawReps(); ring.zero();
   ui.title.textContent = s.name; ui.sub.textContent = m.type === 'hold' ? '伸展・停住' : s.kind === 'shark' || s.kind === 'current' ? '⚠ 突發狀況' : '強化';
-  document.body.classList.add('cine'); setTimeout(() => document.body.classList.remove('cine'), 3800);
-  ui.goal.innerHTML = `<b>${s.goal}</b><br>跟著教練做 ${m.reps} 下「${m.name}」`;
+  ui.goal.innerHTML = `<b>${s.goal}</b><br>每做一下「${m.name}」就往前游，做 ${m.reps} 下游到${s.name}`;
 }
 // 把這站做了幾下記到紀錄裡（做完、跳過、中途結束都會記，同一站只記一次）
 function record() {
@@ -1287,19 +1379,14 @@ function complete() {
   toast(msg);
   doneT = 0;
 }
+// 這段結束：直接開始下一段；最後一段做完就跳出總結
 function leave() {
   if (mode !== 'station') return;
   record();
-  mode = 'swim'; coach.setActive(false);
   const n = nextStation();
-  ui.goal.innerHTML = n >= 0 ? `前往 <b>${STATIONS[n].name}</b>` : `第 ${lap} 輪完成！繼續往前，進入下一輪`;
+  if (n >= 0) arrive(n); else endGame();
 }
-function newLap() {
-  lap++; u = 0; stationIdx = -1; snapCam = true;
-  document.body.classList.add('fade'); setTimeout(() => document.body.classList.remove('fade'), 900);
-  ui.goal.innerHTML = `第 ${lap} 輪・前往 <b>${STATIONS[0].name}</b>`;
-}
-function jumpTo(i) { if (mode === 'station') leave(); u = STATIONS[i].u; arrive(i); snapCam = true; }
+function jumpTo(i) { if (mode === 'station') record(); u = i ? STATIONS[i - 1].u : 0; arrive(i); snapCam = true; }
 // 結束：列出今天做的運動；按「回去繼續」可以接著玩
 const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
 // 出力換算：環上的力量 ≈ 健身房器材同樣的重量（靜態力量相等，沒扣器材摩擦），單手下壓另外比左右
@@ -1337,22 +1424,22 @@ function endGame() {
   $('sumForce').innerHTML = forceSummary();
   const total = [...LOG.values()].reduce((a, e) => a + e.reps, 0);
   $('sumTable').innerHTML = rows ? `<tr><th>動作</th><th>類型</th><th>練到的肌肉</th><th>組數</th><th>次數</th><th>出力 kg</th></tr>${rows}` : '<tr><td>今天還沒有做完任何一下，下次見！</td></tr>';
-  $('sumFoot').innerHTML = `運動時間 <b>${Math.floor(playT / 60)} 分 ${Math.round(playT % 60)} 秒</b>　共 <b>${total}</b> 下　完成 <b>${game.stations}</b> 站　珍珠 <b>${game.pearls}</b> 顆　同伴 <b>${game.friends}</b> 群`;
+  $('sumFoot').innerHTML = `運動時間 <b>${Math.floor(playT / 60)} 分 ${Math.round(playT % 60)} 秒</b>　共 <b>${total}</b> 下　完成 <b>${game.stations}</b> 段　小魚 <b>${game.fish}</b> 隻　珍珠 <b>${game.pearls}</b> 顆　同伴 <b>${game.friends}</b> 群`;
   document.body.classList.add('ended');
 }
 function resume() {
   if (mode !== 'end') return;
+  // 全部做完了就重新開始一趟，否則接著做這段
+  if (stationIdx === STATIONS.length - 1 && STATIONS[stationIdx].solved) { location.reload(); return; }
   document.body.classList.remove('ended');
-  mode = 'swim';
-  const n = nextStation();
-  ui.goal.innerHTML = n >= 0 ? `前往 <b>${STATIONS[n].name}</b>` : '繼續往前，進入下一輪';
+  mode = 'station'; coach.setActive(true);
 }
 $('endBtn').onclick = endGame;
 $('resume').onclick = resume;
 $('again').onclick = () => location.reload();
 addEventListener('keydown', e => {
   if (e.code === 'Space' && mode === 'station') leave();
-  if (e.key === 'n' && mode !== 'end') jumpTo((stationIdx + 1) % STATIONS.length);
+  if (e.key === 'n' && mode !== 'end' && stationIdx < STATIONS.length - 1) jumpTo(stationIdx + 1);
   if (e.key === 'e' || e.key === 'Escape') mode === 'end' ? resume() : endGame();
   if (e.key === 'f') fast = !fast;
   if (e.key === 'h') document.body.classList.toggle('nohud');
@@ -1427,21 +1514,24 @@ stationFish(ST('fish')); stationShark(ST('shark')); stationCurrent(ST('current')
 for (const s of STATIONS) if (!s.set) ({ lantern: stationLantern, clam: stationClam, geyser: stationGeyser })[s.kind](s);
 mermaid();
 scene.traverse(o => { if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.5; });
-if (Q.has('view')) jumpTo(Math.min(STATIONS.length, Math.max(1, +Q.get('view'))) - 1); else ui.goal.innerHTML = `前往 <b>${STATIONS[0].name}</b>`;
+jumpTo(Q.has('view') ? Math.min(STATIONS.length, Math.max(1, +Q.get('view'))) - 1 : 0);
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ---------- 主迴圈 ----------
 const clock = new THREE.Clock();
 function step(dt) {
   simT += dt; U.uTime.value = simT; grade.uniforms.uTime.value = simT;
-  if (mode === 'swim') {
-    u = Math.min(1, u + dt * SPEED * (fast ? 4 : 1) / pathLen);
-    const n = nextStation(); if (n >= 0 && u >= STATIONS[n].u) { u = STATIONS[n].u; arrive(n); }
-    if (n < 0 && u >= 1) newLap();
-  } else if (mode === 'station') {
-    // 這組做完 → 拿獎勵，停 2.5 秒看機關的變化，再自動往下一站
+  let glide = 0;
+  if (mode === 'station') {
+    // 每做完一下，往目標游 1/reps 段（約 1.5 秒滑過去）；做完剛好到目標 → 拿獎勵，停 2.5 秒看機關變化，接著下一段
     waitT += dt;
-    if (doneT < 0 && coach.state.finished) complete();
+    const s = STATIONS[stationIdx], cs = coach.state;
+    const target = s.startU + (s.u - s.startU) * Math.min(1, cs.done / cs.reps);
+    const du = (target - u) * (1 - Math.exp(-dt * (fast ? 8 : 2)));
+    u += du; glide = du / dt * pathLen;
+    if (cs.done > lastDone) { lastDone = cs.done; onRepDone(s); }
+    if (hintT > 0 && (hintT -= dt) <= 0) hint(s.hint);
+    if (doneT < 0 && cs.finished && (s.u - u) * pathLen < 0.4) { u = s.u; complete(); }
     if (doneT >= 0) { doneT += dt; if (auto && doneT > 2.5) leave(); }
   }
   if (mode !== 'end') playT += dt;
@@ -1454,7 +1544,8 @@ function step(dt) {
   // 到站時身體慢慢立起來（有上半身模型才立到接近直立，方便看動作）
   mer.pitch = lerp(mer.pitch || 0, mode === 'station' ? (mer.rig ? 1.2 : 0.5) : 0, 0.04);
   hero.rotation.set(-tan.y * 0.8 - mer.pitch, yaw, THREE.MathUtils.clamp(-turn * 40, -0.4, 0.4), 'YXZ');
-  animateMermaid(simT, mode === 'swim', coach.state.pose);
+  animateMermaid(simT, false, coach.state.pose);
+  if (glide > 0.5) mer.kick.value = lerp(mer.kick.value, 1, 0.15);   // 往前游的時候尾巴用力擺
   updateCamera(dt, hp, fwd);
   camFollow.position.set(camera.position.x, 0, camera.position.z);
   sun.position.copy(hp).addScaledVector(LIGHT_DIR, 80); sun.target.position.copy(hp);
@@ -1475,14 +1566,16 @@ function step(dt) {
   SHARK.position.set(sCenter.x + Math.cos(sk.a) * sk.r, sCenter.y + 1 + Math.sin(sk.a * 2) * 0.6, sCenter.z + Math.sin(sk.a) * sk.r);
   SHARK.rotation.set(0, Math.atan2(-Math.sin(sk.a), Math.cos(sk.a)), 0.25);
   ST('current').flow = lerp(ST('current').flow, active && st.kind === 'current' ? 1 : 0, 0.03);
-  const fs = ST('fish').school; if (fs) { fs.pull = hp.clone().add(fwd.clone().multiplyScalar(1.5)); fs.pullK = active && st.kind === 'fish' ? coach.state.p * 0.6 : 0; }
+  const fs = ST('fish').school; if (fs) { fs.hero = hp; fs.pull = hp.clone().add(fwd.clone().multiplyScalar(1.5)); fs.pullK = active && st.kind === 'fish' ? coach.state.p * 0.6 : 0; }
   if (GATE) GATE.power = lerp(GATE.power, GATE.target, dt * 0.8);
   for (const g of GLOWS) g.m.emissiveIntensity = g.base * (0.75 + 0.25 * Math.sin(simT * g.sp));
   for (const f of ANIM) f(simT);
   updateSchools(simT); updateCrew(simT, hp);
   for (const s of STATIONS) if (s.fx) s.fx(dt, simT, active && s === st, coach.state.p, coach.state.done / coach.state.reps);
   grade.uniforms.uLetter.value = lerp(grade.uniforms.uLetter.value, document.body.classList.contains('cine') ? 0.085 : 0, dt * 3);
-  if (ring.connected) { drive.p = ring.level(); drive.done = reps.length; drive.phase = ring.phase; coach.setDrive(drive); } else coach.setDrive(null);
+  if (ring.connected) { drive.p = ring.level(); drive.done = reps.length; drive.phase = ring.phase; coach.setDrive(drive); }
+  else if (Q.has('pose')) coach.setDrive({ p: +Q.get('pose'), done: 0, phase: 'effort' });   // 截圖用：把人魚固定在動作的某個進度
+  else coach.setDrive(null);
   coach.update(dt);
   updateForceHud();
   drawRadar(hp, yaw);
@@ -1491,7 +1584,7 @@ function step(dt) {
   ui.rep.textContent = active ? `${cs.rep} / ${cs.reps}` : '— / —';
   ui.cue.textContent = active ? cs.cue : '游到下一站就開始';
   ui.pearls.textContent = game.pearls;
-  ui.prog.textContent = `第 ${lap} 輪・${Math.max(0, stationIdx + 1)} / ${STATIONS.length} 站`;
+  ui.prog.textContent = `第 ${Math.max(0, stationIdx + 1)} / ${STATIONS.length} 段`;
   ui.bar.style.width = (active ? cs.p * 100 : 0) + '%';
 }
 function render() {

@@ -57,6 +57,11 @@
     border: 1px solid rgba(255,255,255,.4); border-radius: 999px; padding: 6px 16px; }
   #endBtn:hover { background: rgba(127,232,240,.25); }
   #keys { top: 62px; }
+  /* 底部遊玩提示 */
+  #hint { bottom: 30px; left: 230px; right: 560px; margin: 0 auto; width: fit-content; text-align: center; font-size: 19px; line-height: 1.5; padding: 9px 22px; border-radius: 999px; background: var(--panel); border: 1px solid rgba(127,232,240,.35); transition: transform .2s, border-color .2s; }
+  #hint:empty { display: none; }
+  #hint b { color: var(--gold); }
+  #hint.flash { border-color: var(--gold); transform: scale(1.06); }
   /* 完成提示 */
   #toast { top: 22%; left: 0; right: 0; text-align: center; font-size: 26px; font-weight: 700; opacity: 0; line-height: 1.6; }
   #toast b { color: var(--gold); }
@@ -133,8 +138,9 @@
   <div id="freps"></div>
 </div>
 <div class="hud" id="status"><span id="prog"></span><button id="ringBtn">連接健身環</button><span id="pearlBox"><i></i><span id="pearls">0</span></span><button id="endBtn">今天到這裡</button></div>
-<div class="hud" id="keys"><kbd>空白</kbd> 跳過這站　<kbd>N</kbd> 下一站　<kbd>E</kbd> 結束<br><kbd>F</kbd> 快游　<kbd>H</kbd> 隱藏介面　<kbd>Z</kbd> 環歸零</div>
+<div class="hud" id="keys"><kbd>空白</kbd> 跳過這段　<kbd>N</kbd> 下一段　<kbd>E</kbd> 結束<br><kbd>F</kbd> 快游　<kbd>H</kbd> 隱藏介面　<kbd>Z</kbd> 環歸零</div>
 <div class="hud" id="toast"></div>
+<div class="hud" id="hint"></div>
 <div id="fader"></div>
 <div id="summary"><div id="sumCard">
   <div class="tag">TODAY'S TRAINING</div>
