@@ -1,7 +1,8 @@
 // Ringbound — The Sunken Atlantis（沉沒的亞特蘭提斯）
-// 人魚沿固定路線在海底前進，每站遇到事件（抓魚、鯊魚、亂流、魚叉、城門），跟著右下教練做一組動作。
+// 自由游：做強化動作往前衝、側線伸展轉彎、中下斜方上升、枕後伸展下潛（沒健身環用鍵盤）。
+// 海裡散著 8 個任務點（不同深度），游到附近就跟著右下教練做那個動作；7 個都做完才打得開亞特蘭提斯之門。
 // 場景全部程序化；人魚、鯊魚、魚目前是暫代模型，之後換成找到的素材。
-// 網址參數：?view=1~15 直接到第 N 站；?t=秒 先快轉；?low 低畫質；?manual 不自動離站
+// 網址參數：?view=1~8 直接到第 N 個任務；?low 低畫質；?manual 任務做完不自動離開；?simring 假出力（只給截圖測試）
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -12,6 +13,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { createCoach, MOVES } from './coach.js';
 import { createRing, drawForce, kgOf } from './ringinput.js';
+import { createSteer, POSES } from './steer.js';
 
 const Q = new URLSearchParams(location.search);
 const LOW = Q.has('low');
@@ -50,7 +52,7 @@ const STATIONS = [
   { name: '氣泡泉', kind: 'geyser', hint: '腳下有機關，每壓一下，氣泡柱就噴一次', goal: '往下壓機關，噴出氣泡柱', move: 'press' },
   { name: '鯊影巡游', kind: 'shark', hint: '鯊魚在身邊繞圈，環撐得越高越大，牠就游得越遠', goal: '鯊魚靠近了！手舉高、把環撐大，嚇退牠', move: 'trap' },
   { name: '巨蚌之床', kind: 'clam', hint: '蚌殼裡有大珍珠，每往外撐一下，殼就開大一點', goal: '手在環裡往外撐，撬開大蚌殼', move: 'rotator' },
-  { name: '沉沒神殿', kind: 'temple', hint: '石柱倒在路上，側彎停住，就能從旁邊滑過去', goal: '側彎身體，從倒下的石柱旁滑過', move: 'lateral' },
+  { name: '沉沒神殿', kind: 'temple', hint: '游到神殿金環旁了：側彎停住，左右輪流', goal: '在神殿金環旁做側線伸展', move: 'lateral' },
   { name: '亂流峽谷', kind: 'current', hint: '水母的光在頭頂，仰頭停住，就不會被亂流沖走', goal: '亂流來襲！穩住環，仰頭追著水母的光', move: 'scm' },
   { name: '亞特蘭提斯之門', kind: 'gate', hint: '城門就在前面，挺胸停住，門會慢慢打開', goal: '挺胸抬頭，看城門打開', move: 'chestOpen' },
 ];
@@ -477,6 +479,7 @@ function fishes() {
   }
   // 珊瑚花園的主魚群（抓魚目標）
   const st = ST('fish'), c = curve.getPointAt(st.u).add(st.t.clone().multiplyScalar(6));
+  c.y = seabed(c.x, c.z) + 10;   // 魚群在半空中，要往上游才撈得到
   school(c, 60, species[0].g, species[0].m, 3, 0.5, 0.35, 0.45);
   st.school = SCHOOLS[SCHOOLS.length - 1];
 }
@@ -732,7 +735,7 @@ function stationGeyser(s) {
 
 // ---------- 人魚（暫代：程序化） ----------
 const hero = new THREE.Group(); scene.add(hero);
-const mer = { kick: { value: 1 } };
+const mer = { kick: { value: 1 }, phase: { value: 0 } };   // phase：擺尾的相位，擺動快慢跟著出力的 kg
 function mermaid() {
   const skin = new THREE.MeshStandardMaterial({ color: 0xf0c9a8, roughness: 0.55 });
   const scaleTex = canvasTex(256, (g, s) => {
@@ -744,11 +747,11 @@ function mermaid() {
   // 海豚式擺尾：越靠尾端擺越大（mer.tailLen 換成 Blender 模型後會變長）
   mer.tailLen = { value: 1.5 };
   const kickPatch = sh => {
-    sh.uniforms.uTime = U.uTime; sh.uniforms.uKick = mer.kick; sh.uniforms.uLen = mer.tailLen;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform float uKick; uniform float uLen;').replace('#include <begin_vertex>', `#include <begin_vertex>
+    sh.uniforms.uTime = U.uTime; sh.uniforms.uKick = mer.kick; sh.uniforms.uLen = mer.tailLen; sh.uniforms.uPhase = mer.phase;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform float uKick; uniform float uLen; uniform float uPhase;').replace('#include <begin_vertex>', `#include <begin_vertex>
       float tz = clamp(-position.z / uLen, 0., 1.);
-      transformed.y += sin(uTime*4.2 - tz*3.2) * tz * tz * 0.38 * uKick;
-      transformed.x *= 1. + 0.06 * sin(uTime*4.2 - tz*3.2 + 1.5) * tz * uKick;`);
+      transformed.y += sin(uPhase - tz*3.2) * tz * tz * 0.38 * uKick;
+      transformed.x *= 1. + 0.06 * sin(uPhase - tz*3.2 + 1.5) * tz * uKick;`);
   };
   tailMat.onBeforeCompile = kickPatch;
   // 鰭：沿鰭條的紋路，尾緣半透明
@@ -1081,13 +1084,14 @@ const _hq = new THREE.Quaternion(), _he = new THREE.Euler(), ID_V = new THREE.Ve
 function poseRig(t, swimming, cp) {
   const r = mer.rig; if (!r || Q.has('rest')) return;
   r.up = lerp(r.up, swimming ? 0 : 1, 0.04);
-  const up = r.up, w = 4.2, sw = 1 - up;
+  const up = r.up, sw = 1 - up;
   // 游泳：脊椎跟著尾巴的波往前傳、頭抬起來看前方；到站：照教練的姿勢（胸、頭、兩手、環）
   const cq = ID.clone().slerp(mapQ(cp.chestQ), up), hq = mapQ(cp.headQ), hHalf = ID.clone().slerp(hq, up * 0.5);
-  const Rs = rotX(sw * 0.08 * Math.sin(w * t + 0.9));
-  const Rc = rotX(sw * (-0.06 + 0.07 * Math.sin(w * t + 1.5))).multiply(cq);
+  const ph = mer.phase.value;
+  const Rs = rotX(sw * 0.08 * Math.sin(ph + 0.9));
+  const Rc = rotX(sw * (-0.06 + 0.07 * Math.sin(ph + 1.5))).multiply(cq);
   // 到站時身體是往前傾的，v3 的頭要抬起來一點才看得到臉
-  const Rn = rotX(lerp(-0.38 - 0.5 * 0.08 * Math.sin(w * t + 1.2), r.v3 ? -0.2 : 0.0, up)).multiply(hHalf);
+  const Rn = rotX(lerp(-0.38 - 0.5 * 0.08 * Math.sin(ph + 1.2), r.v3 ? -0.2 : 0.0, up)).multiply(hHalf);
   const Rh = rotX(lerp(-0.3, r.v3 ? -0.25 : 0.06, up)).multiply(hHalf);
   setDelta(r, 'Spine', Rs); setDelta(r, 'Chest', Rc); setDelta(r, 'Neck', Rn); setDelta(r, 'Head', Rh);
   // 頭髮的骨頭：每一節輕輕擺，越靠髮尾擺越大，看起來像在水裡飄
@@ -1222,10 +1226,16 @@ async function loadTail() {
   } catch (e) { console.warn('tail.glb 載入失敗，用程序化尾巴', e); }
 }
 function animateMermaid(t, swimming, exP) {
-  mer.kick.value = lerp(mer.kick.value, swimming ? 1 : 0.35, 0.05);
+  // 擺尾跟著出力：接環時用現在的 kg（0 kg 慢慢晃，10 kg ≈ 每秒 1.4 下、擺幅最大）；沒接環用速度換算
+  const dt = Math.min(0.1, Math.max(0, t - (mer.lastT ?? t))); mer.lastT = t;
+  const kgNow = ring.connected && mode === 'free' ? ring.kg || 0 : swim.speed / KG_SPEED;
+  const f = Math.min(1.2, kgNow / 10);
+  mer.freq = lerp(mer.freq ?? 1.2, 1.2 + 7.5 * f, 1 - Math.exp(-dt * 10));
+  mer.phase.value += dt * mer.freq;
+  mer.kick.value = lerp(mer.kick.value, swimming || kgNow > 0.5 ? 0.35 + 0.9 * Math.min(1, f) : 0.35, 0.15);
   poseRig(t, swimming, exP);
   for (const h of mer.hair) h.pivot.rotation.set(Math.sin(t * 3 + h.ph) * 0.15 - 0.1, h.a * 0.4 + Math.sin(t * 2 + h.ph) * 0.1, 0);
-  for (const a of mer.arms) { const s = swimming ? Math.sin(t * 2.1) : 0; a.pv.rotation.set(0.1 + s * 0.15, a.sd * (0.25 + (swimming ? 0.5 + s * 0.3 : 0.6)), 0); }
+  for (const a of mer.arms) { const s = swimming ? Math.sin(mer.phase.value * 0.5) : 0; a.pv.rotation.set(0.1 + s * 0.15, a.sd * (0.25 + (swimming ? 0.5 + s * 0.3 : 0.6)), 0); }
 }
 
 // ---------- 後製 ----------
@@ -1263,38 +1273,51 @@ coachRenderer.toneMapping = THREE.ACESFilmicToneMapping;
 
 // ---------- 健身環 ----------
 // 沒接環：照教練節奏自動數（原本的行為）；接上環：強化動作改成玩家真的出力才算一下，記下每下的 kg
-const ring = createRing({ sim: Q.has('simring') ? (Q.get('simring') || 'press') : false });
+const ring = createRing({ sim: Q.has('simring') ? (Q.get('simring') || 'press') : false, replay: Q.get('replay') });
 let reps = [];                    // 這站每一下 { kg, peak, pulled, side }
 const drive = { p: 0, done: 0, phase: 'rest' };
 ring.onRep = r => {
-  if (mode !== 'station') return;
+  if (mode === 'free') {                         // 自由游：跟著教練做的每一下 = 往前衝，也記進運動紀錄
+    thrust(r.peak);
+    const m = MOVES[SWIM_MOVES[swimMove]], side = m.sided ? (freeReps.length % 2 ? -1 : 1) : 0;
+    freeReps.push({ ...r, side }); drawReps();
+    if (freeReps.length >= m.reps) { recordFree(); hint(`完成一組「${m.name}」！`, 1.6); }
+    return;
+  }
+  if (mode !== 'task') return;
   const s = STATIONS[stationIdx], m = MOVES[s.move];
   if (m.type !== 'str' || reps.length >= m.reps) return;
   const side = m.sided ? (reps.length % 2 ? -1 : 1) : 0;
   reps.push({ ...r, side });
   drawReps();
-  if (!ring.sim) fetch('/trial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+  if (!ring.sim && !ring.replay) fetch('/trial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
     id: Date.now(), time: new Date().toISOString(), who: 'sea', type: s.move + (side ? (side > 0 ? '_L' : '_R') : ''),
     base: Math.round(ring.base), peak: Math.round(ring.base + r.peak), delta: Math.round(r.peak), kg: r.kg.toFixed(2), n: reps.length }) }).catch(() => {});
 };
-const ringBtn = document.getElementById('ringBtn'), fstate = document.getElementById('fstate');
+const steer = createSteer();
+ring.onImu = steer.feed;
+ring.onButton = () => { if (mode === 'free') nextSwimMove(); else if (mode === 'task' && doneT < 0) { endTask(); nextSwimMove(); } };   // 按手把任一鍵：換下一個往前游的動作（任務中按 = 先離開再換）   // 按手把任一鍵：換下一個往前游的動作
+const ringBtn = document.getElementById('ringBtn'), calBtn = document.getElementById('calBtn'), fstate = document.getElementById('fstate');
 function ringUI() {
   document.body.classList.toggle('noring', !ring.connected && !Q.has('forcepanel'));
   ringBtn.textContent = ring.connected ? (ring.sim ? '● 模擬環（測試用）' : '● 健身環已連線') : '連接健身環';
   ringBtn.classList.toggle('on', ring.connected);
+  calBtn.hidden = !ring.connected || ring.sim || ring.replay;
+  calBtn.textContent = steer.cal ? '重新校正方向' : '校正方向';
 }
 ringBtn.onclick = async () => {
   if (ring.connected) { ring.zero(); toast('健身環已歸零'); return; }
   ringBtn.textContent = '連線中…';
-  try { await ring.connect(); toast('健身環連上了！<br>強化動作要真的出力才會算一下'); }
+  try { await ring.connect(); toast(steer.cal ? '健身環連上了！' : '健身環連上了！<br>按「校正方向」才能用動作轉彎、上下'); }
   catch (e) { toast('連不上健身環：' + e.message); }
   ringUI();
 };
+calBtn.onclick = () => calibrate();
 ringUI();
 const fkg = document.getElementById('fkg'), fcurve = document.getElementById('fcurve'), freps = document.getElementById('freps');
 const sideTag = r => r.side ? (r.side > 0 ? '左 ' : '右 ') : '';
 function drawReps() {
-  freps.innerHTML = reps.map((r, i) => `<span class="${r.side < 0 ? 'R' : ''}">${i + 1}．${sideTag(r)}${r.kg.toFixed(1)}${r.pulled ? '*' : ''}</span>`).join('');
+  freps.innerHTML = (mode === 'free' ? freeReps : reps).map((r, i) => `<span class="${r.side < 0 ? 'R' : ''}">${i + 1}．${sideTag(r)}${r.kg.toFixed(1)}${r.pulled ? '*' : ''}</span>`).join('');
 }
 function updateForceHud() {
   if (!ring.connected) return;
@@ -1306,58 +1329,183 @@ function updateForceHud() {
   drawForce(fcurve, ring);
 }
 
-// ---------- 雷達 ----------
+// ---------- 小地圖 ----------
+// 以人魚為中心、人魚朝上：淡色帶是可以游的海谷；金點＝還沒做的任務，綠勾＝做完，灰鎖＝還打不開的城門；
+// 虛線指向最近的任務；任務旁的 ▲▼ 表示比你高或低。看不到的任務貼在圓邊上。
 const mapC = document.getElementById('radar'), mctx = mapC.getContext('2d');
 function drawRadar(pos, yaw) {
-  const S = mapC.width, sc = 1.5;
+  const S = mapC.width, R = S / 2 - 3, sc = 1.6;
   mctx.clearRect(0, 0, S, S); mctx.save();
-  mctx.beginPath(); mctx.arc(S / 2, S / 2, S / 2 - 3, 0, Math.PI * 2); mctx.clip();
+  mctx.beginPath(); mctx.arc(S / 2, S / 2, R, 0, Math.PI * 2); mctx.clip();
   const gr = mctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(10,60,80,0.85)'); gr.addColorStop(1, 'rgba(4,25,38,0.9)'); mctx.fillStyle = gr; mctx.fillRect(0, 0, S, S);
-  // 聲納掃描線
-  const sw = (simT * 1.5) % (Math.PI * 2); mctx.fillStyle = 'rgba(127,232,240,0.12)'; mctx.beginPath(); mctx.moveTo(S / 2, S / 2); mctx.arc(S / 2, S / 2, S / 2, sw - 0.5, sw); mctx.fill();
-  mctx.translate(S / 2, S / 2); mctx.rotate(yaw + Math.PI); mctx.translate(-pos.x * sc, -pos.z * sc);
-  mctx.strokeStyle = 'rgba(160,230,240,0.85)'; mctx.lineWidth = 8; mctx.lineJoin = 'round'; mctx.setLineDash([14, 10]);
-  mctx.beginPath(); PS.forEach((p, i) => mctx[i ? 'lineTo' : 'moveTo'](p.x * sc, p.z * sc)); mctx.stroke(); mctx.setLineDash([]);
-  STATIONS.forEach((s, i) => { mctx.fillStyle = i <= stationIdx ? '#7fe8f0' : s.kind === 'shark' || s.kind === 'current' ? '#ff7a6a' : '#ffd27a'; mctx.beginPath(); mctx.arc(s.p.x * sc, s.p.z * sc, 8, 0, Math.PI * 2); mctx.fill(); });
+  mctx.translate(S / 2, S / 2); mctx.rotate(yaw + Math.PI);
+  // 海谷
+  mctx.strokeStyle = 'rgba(127,232,240,0.13)'; mctx.lineWidth = 44 * sc; mctx.lineJoin = mctx.lineCap = 'round';
+  mctx.beginPath(); PS.forEach((p, i) => mctx[i ? 'lineTo' : 'moveTo']((p.x - pos.x) * sc, (p.z - pos.z) * sc)); mctx.stroke();
+  // 最近任務的虛線
+  const nt = nearestTask();
+  if (nt) { mctx.strokeStyle = 'rgba(255,210,122,0.8)'; mctx.lineWidth = 3; mctx.setLineDash([8, 7]); mctx.beginPath(); mctx.moveTo(0, 0); mctx.lineTo((nt.tp.x - pos.x) * sc, (nt.tp.z - pos.z) * sc); mctx.stroke(); mctx.setLineDash([]); }
+  // 任務點
+  const locked = gateLocked();
+  for (const s of STATIONS) {
+    let x = (s.tp.x - pos.x) * sc, y = (s.tp.z - pos.z) * sc; const d = Math.hypot(x, y), edge = d > R - 16;
+    if (edge) { x *= (R - 16) / d; y *= (R - 16) / d; }
+    mctx.save(); mctx.translate(x, y); mctx.rotate(-(yaw + Math.PI));
+    const done = s.solved, lock = s.kind === 'gate' && locked && !done;
+    mctx.globalAlpha = edge ? 0.7 : 1;
+    mctx.fillStyle = done ? '#7fe8f0' : lock ? '#7a8a90' : '#ffd27a';
+    if (!done && !lock) { mctx.shadowColor = '#ffd27a'; mctx.shadowBlur = 12 + 6 * Math.sin(simT * 4); }
+    mctx.beginPath(); mctx.arc(0, 0, s === nt ? 11 : 9, 0, Math.PI * 2); mctx.fill(); mctx.shadowBlur = 0;
+    mctx.fillStyle = '#04161f'; mctx.font = 'bold 13px sans-serif'; mctx.textAlign = 'center'; mctx.textBaseline = 'middle';
+    mctx.fillText(done ? '✓' : lock ? '鎖' : STATIONS.indexOf(s) + 1, 0, 1);
+    const dy = s.tp.y - pos.y;
+    if (!done && Math.abs(dy) > 3) { mctx.fillStyle = '#fff'; mctx.font = 'bold 14px sans-serif'; mctx.fillText(dy > 0 ? '▲' : '▼', 15, -10); }
+    mctx.restore();
+  }
   mctx.restore();
-  mctx.fillStyle = '#fff'; mctx.beginPath(); mctx.moveTo(S / 2, S / 2 - 11); mctx.lineTo(S / 2 + 7, S / 2 + 7); mctx.lineTo(S / 2, S / 2 + 3); mctx.lineTo(S / 2 - 7, S / 2 + 7); mctx.closePath(); mctx.fill();
-  mctx.strokeStyle = 'rgba(160,230,240,0.9)'; mctx.lineWidth = 4; mctx.beginPath(); mctx.arc(S / 2, S / 2, S / 2 - 3, 0, Math.PI * 2); mctx.stroke();
+  // 自己
+  mctx.fillStyle = '#fff'; mctx.beginPath(); mctx.moveTo(S / 2, S / 2 - 12); mctx.lineTo(S / 2 + 8, S / 2 + 8); mctx.lineTo(S / 2, S / 2 + 3); mctx.lineTo(S / 2 - 8, S / 2 + 8); mctx.closePath(); mctx.fill();
+  mctx.strokeStyle = 'rgba(160,230,240,0.9)'; mctx.lineWidth = 4; mctx.beginPath(); mctx.arc(S / 2, S / 2, R, 0, Math.PI * 2); mctx.stroke();
 }
 
 // ---------- 流程 ----------
-// 一輪 15 站，做完自動接下一輪；玩家隨時可以按「今天到這裡」結束，結束後列出今天做的運動
-let u = 0, stationIdx = -1, mode = 'swim', waitT = 0, fast = false, simT = 0, lap = 1, doneT = -1, playT = 0;
-const auto = !Q.has('manual'), SPEED = 2.6, pathLen = curve.getLength();
+// mode：free 自由游／task 做任務（停在任務點跟教練做一組）／cal 校正方向／end 看總結
+let stationIdx = -1, mode = 'free', waitT = 0, fast = false, simT = 0, doneT = -1, playT = 0;
+const auto = !Q.has('manual');
 const $ = id => document.getElementById(id);
-const ui = { goal: $('goal'), title: $('title'), sub: $('sub'), rep: $('rep'), cue: $('cue'), mname: $('mname'), muscle: $('muscle'), bar: $('repbar'), pearls: $('pearls'), prog: $('prog'), toast: $('toast') };
-const LOG = new Map();            // 動作 key → { sets, reps, holdSec }
+const ui = { rep: $('rep'), cue: $('cue'), mname: $('mname'), muscle: $('muscle'), bar: $('repbar'), pearls: $('pearls'), prog: $('prog'), toast: $('toast'), depth: $('depth'), ctag: $('ctag') };
+const LOG = new Map();            // 動作 key → { sets, reps, holdSec, kg }
 const game = { pearls: 0, stations: 0, friends: 0, fish: 0 };
-let lastDone = 0, hintT = 0;
-const hintEl = document.getElementById('hint');
-// 底部遊玩提示：說明這段的動作怎麼影響遊戲；有事情發生時短暫換成回饋
-function hint(html, flash = 0) { hintEl.innerHTML = html; hintT = flash; hintEl.classList.toggle('flash', flash > 0); }
-// 做完一下的遊戲回饋（目前：魚群那段每拉一下撈到一隻小魚）
+let lastDone = 0, hintT = 0, hintBase = '';
+const hintEl = $('hint');
+// 底部提示：平常顯示「現在該做什麼」；有事情發生時短暫換成回饋，flash 秒後換回來
+function hint(html, flash = 0) {
+  if (!flash) hintBase = html;
+  if (hintT > 0 && !flash) return;
+  if (hintEl.innerHTML !== html) hintEl.innerHTML = html;
+  hintT = flash; hintEl.classList.toggle('flash', flash > 0);
+}
+// 做完一下的遊戲回饋（魚群：每拉一下撈到一隻小魚）
 function onRepDone(s) {
   if (s.kind === 'fish' && s.school) {
     const f = s.school.fish.find(f => !f.caught); if (f) f.caught = ++game.fish;
     hint(`撈到第 <b>${game.fish}</b> 隻小魚！`, 1.6);
   }
 }
-const nextStation = () => STATIONS.findIndex((s, i) => i > stationIdx);
 function toast(html) { ui.toast.innerHTML = html; ui.toast.classList.remove('show'); void ui.toast.offsetWidth; ui.toast.classList.add('show'); }
-function arrive(i) {
-  stationIdx = i; mode = 'station'; waitT = 0; doneT = -1;
+const solvedN = () => STATIONS.filter(s => s.solved).length;
+const gateLocked = () => !Q.has('notask') && STATIONS.some(s => s.kind !== 'gate' && !s.solved);   // ?notask（拍片用，只游不做任務）：城門不上鎖，才會一路游到門口
+function nearestTask(skipCool = false) {
+  let best = null, bd = 1e9;
+  for (const s of STATIONS) if (!s.solved && !s.passed && !(skipCool && s.cool) && !(s.kind === 'gate' && gateLocked())) { const d = swim.pos.distanceTo(s.tp); if (d < bd) { bd = d; best = s; } }
+  return best || (STATIONS.find(s => !s.solved) ?? null);
+}
+
+// ---------- 自由游 ----------
+const swim = { pos: new THREE.Vector3(), yaw: 0, speed: 0, vy: 0, turn: 0, climb: 0, fwd: new THREE.Vector3(0, 0, 1) };
+const keys = {};
+let steerHold = 0;   // 出力中暫停轉向的倒數（秒）
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+const TASK_R = 6, MAX_D = 24;
+// 施力決定速度：用力時速度跟著出力即時上升（出力越大游越快），放開那一下再依這下的最大出力加一段衝刺
+// 速度直接跟著現在的 kg 走：每 1 kg ≈ 0.9 m/s，出力一變速度馬上變；放開後只滑一小段就停
+const KG_SPEED = 0.9, MAX_SPEED = 10;
+function thrust(peak = 0) {
+  if (!ring.connected) swim.speed = Math.max(swim.speed, 4.5);
+  hint(ring.connected ? `這下 <b>${kgOf(peak).toFixed(1)} kg</b>` : '往前游！', 0.9);
+}
+// 自由游時右下教練帶的強化動作（每做一下往前衝）；按手把任一鍵或 Tab 換下一個
+const SWIM_MOVES = ['worm', 'pulldown', 'press', 'rotator', 'trap'];
+let swimMove = 0, freeReps = [];
+function setSwimMove(i) { swimMove = i; freeReps = []; drawReps(); coach.setMove(MOVES[SWIM_MOVES[i]]); coach.setActive(true); }
+function nextSwimMove() { recordFree(); setSwimMove((swimMove + 1) % SWIM_MOVES.length); hint(`換成「<b>${MOVES[SWIM_MOVES[swimMove]].name}</b>」`, 1.6); }
+// 自由游做的強化動作也記進紀錄：做滿一組、換動作、結束時各記一次
+function recordFree() {
+  if (!freeReps.length) return;
+  const key = SWIM_MOVES[swimMove], e = LOG.get(key) || { sets: 0, reps: 0, holdSec: 0, kg: [] };
+  e.sets++; e.reps += freeReps.length; e.kg.push(...freeReps); LOG.set(key, e);
+  freeReps = []; drawReps();
+}
+function freeSwim(dt) {
+  steer.update();
+  // 出力中（和放開後 0.8 秒）不轉向：做單手下壓、闊背這類動作時環本來就會歪，不能當成轉彎
+  steerHold = ring.connected && (ring.kg > 0.5 || ring.phase === 'effort') ? 0.8 : Math.max(0, steerHold - dt);
+  if (steerHold > 0) { steer.turn = 0; steer.climb = 0; }
+  const k = c => keys[c] ? 1 : 0, clamp1 = v => Math.max(-1, Math.min(1, v));
+  swim.turn = clamp1(k('ArrowRight') + k('KeyD') - k('ArrowLeft') - k('KeyA') + steer.turn);
+  swim.climb = clamp1(k('Space') + k('KeyR') - k('ShiftLeft') - k('ShiftRight') - k('KeyC') + steer.climb);
+  // 沒在控制方向時，自動慢慢轉向最近的任務（不會一直直游撞牆）
+  const nt0 = nearestTask(true);   // 剛離開的任務先跳過，不會繞著它打轉
+  if (nt0 && Math.abs(swim.turn) < 0.05 && Math.abs(swim.climb) < 0.05 && swim.speed > 0.3) {
+    const want = Math.atan2(nt0.tp.x - swim.pos.x, nt0.tp.z - swim.pos.z), da = Math.atan2(Math.sin(want - swim.yaw), Math.cos(want - swim.yaw));
+    swim.turn = clamp1(-da * 1.5) * 0.7;
+    swim.climb = clamp1((nt0.tp.y - swim.pos.y) / 6) * 0.6;
+  }
+  const kgNow = ring.connected ? ring.kg || 0 : 0;
+  let target = Math.min(MAX_SPEED, kgNow * KG_SPEED);
+  if (k('ArrowUp') || k('KeyW')) target = Math.max(target, 3.2);
+  if (target > swim.speed) swim.speed = lerp(swim.speed, target, 1 - Math.exp(-dt * 8));          // 加力：馬上加速
+  else if (target > 0.3) swim.speed = lerp(swim.speed, target, 1 - Math.exp(-dt * 4));           // 還在出力但變小：跟著減速
+  else swim.speed *= Math.exp(-dt * 1.6);                                                          // 放開：滑一小段停下
+  swim.yaw -= swim.turn * 1.1 * dt;
+  swim.vy = lerp(swim.vy, swim.climb * 2.6, 1 - Math.exp(-dt * 3));
+  swim.fwd.set(Math.sin(swim.yaw), 0, Math.cos(swim.yaw));
+  const before = swim.pos.clone();
+  swim.pos.addScaledVector(swim.fwd, swim.speed * dt * (fast ? 3 : 1));
+  swim.pos.y += swim.vy * dt * (fast ? 2 : 1);
+  bound();
+  swim.real = lerp(swim.real || 0, dt > 0 ? swim.pos.distanceTo(before) / dt : 0, 1 - Math.exp(-dt * 6));   // 畫面上顯示實際移動的速度
+  // 靠近任務點 → 開始任務（城門要其他 7 個都做完）
+  for (const s of STATIONS) {
+    if (s.solved) continue;
+    if (Q.has('notask')) { if (swim.pos.distanceTo(s.tp) < TASK_R + 4) s.passed = true; continue; }
+    const d = swim.pos.distanceTo(s.tp), r = s.kind === 'gate' ? 11 : TASK_R;
+    if (s.cool) { if (d > r + 4) s.cool = false; continue; }
+    if (d < r) {
+      if (s.kind === 'gate' && gateLocked()) { s.cool = true; hint(`城門還打不開：還差 <b>${STATIONS.length - 1 - solvedN()}</b> 個任務`, 3); continue; }
+      startTask(STATIONS.indexOf(s)); return;
+    }
+  }
+  const nt = nearestTask();
+  if (nt) {
+    const dh = Math.hypot(nt.tp.x - swim.pos.x, nt.tp.z - swim.pos.z), dy = nt.tp.y - swim.pos.y;
+    hint(`最近的任務：<b>${nt.name}</b>　${Math.round(dh)} 公尺${dy > 3 ? `・往上 ${Math.round(dy)} 公尺` : dy < -3 ? `・往下 ${Math.round(-dy)} 公尺` : ''}`);
+  }
+}
+// 不能游出海谷、鑽進海底或衝出水面
+function bound() {
+  const p = swim.pos, d = distPath(p.x, p.z);
+  if (d > MAX_D) {
+    const e = 0.5, gx = (distPath(p.x + e, p.z) - distPath(p.x - e, p.z)) / (2 * e), gz = (distPath(p.x, p.z + e) - distPath(p.x, p.z - e)) / (2 * e), gl = Math.hypot(gx, gz) || 1;
+    p.x -= gx / gl * (d - MAX_D); p.z -= gz / gl * (d - MAX_D);
+  }
+  p.y = Math.min(SURF - 3, Math.max(seabed(p.x, p.z) + 1.3, p.y));
+}
+
+// ---------- 任務 ----------
+function startTask(i) {
+  stationIdx = i; mode = 'task'; waitT = 0; doneT = -1;
   const s = STATIONS[i], m = MOVES[s.move];
-  s.startU = u;                    // 從這裡開始，每做一下往目標游一段
-  lastDone = 0; hint(s.hint);
+  const away = swim.pos.clone().sub(s.tp).setY(0); if (away.lengthSq() < 0.01) away.set(0, 0, 1);
+  s.stand = s.tp.clone().addScaledVector(away.normalize(), s.kind === 'gate' ? 10 : s.kind === 'fish' ? 4.5 : 3.5);
+  s.stand.y = Math.max(s.tp.y - 0.6, seabed(s.stand.x, s.stand.z) + 1.5);
+  lastDone = 0; hintT = 0; hint(`<b>${s.name}</b>　${s.hint}<span class="skip">按手把按鍵或空白鍵 先離開</span>`);
   if (s.reset) s.reset();
   s.logged = false;
   coach.setMove(m); coach.setActive(true);
   reps = []; drawReps(); ring.zero();
-  ui.title.textContent = s.name; ui.sub.textContent = m.type === 'hold' ? '伸展・停住' : s.kind === 'shark' || s.kind === 'current' ? '⚠ 突發狀況' : '強化';
-  ui.goal.innerHTML = `<b>${s.goal}</b><br>每做一下「${m.name}」就往前游，做 ${m.reps} 下游到${s.name}`;
+  document.body.classList.add('task');
 }
-// 把這站做了幾下記到紀錄裡（做完、跳過、中途結束都會記，同一站只記一次）
+function endTask() {
+  if (mode !== 'task') return;
+  record();
+  const s = STATIONS[stationIdx];
+  s.cool = !s.solved; stationIdx = -1;
+  mode = 'free'; setSwimMove(swimMove); document.body.classList.remove('task');
+  swim.speed = 0;
+}
+// 把這個任務做了幾下記到紀錄裡（做完、離開、中途結束都會記，同一次只記一次）
 function record() {
   const s = STATIONS[stationIdx], cs = coach.state, n = cs.done;
   if (!s || s.logged || n <= 0) return;
@@ -1376,17 +1524,48 @@ function complete() {
   if (s.kind === 'shark') msg = `鯊魚被嚇跑了！<b>+${gain}</b> 顆珍珠`;
   if (s.kind === 'clam') msg = `撬開了！拿到大珍珠 <b>+${gain}</b>`;
   if (game.stations % 2 === 0 && game.friends < FRIENDS.length) { addFriend(); msg += `<br>${FRIENDS[game.friends - 1].name}加入了你的隊伍`; }
+  if (s.kind !== 'gate' && !gateLocked()) msg += '<br>任務都完成了，去打開<b>亞特蘭提斯之門</b>！';
   toast(msg);
   doneT = 0;
 }
-// 這段結束：直接開始下一段；最後一段做完就跳出總結
-function leave() {
-  if (mode !== 'station') return;
-  record();
-  const n = nextStation();
-  if (n >= 0) arrive(n); else endGame();
+// 跳到第 i 個任務旁邊（?view、N 鍵；測試和拍片用）
+function jumpTo(i) {
+  if (mode === 'task') endTask();
+  const s = STATIONS[i], back = new THREE.Vector3(-s.t.x, 0, -s.t.z);
+  swim.pos.copy(s.tp).addScaledVector(back, (s.kind === 'gate' ? 9 : TASK_R - 1.5)); bound();
+  swim.yaw = Math.atan2(s.tp.x - swim.pos.x, s.tp.z - swim.pos.z); s.cool = false; snapCam = true;
 }
-function jumpTo(i) { if (mode === 'station') record(); u = i ? STATIONS[i - 1].u : 0; arrive(i); snapCam = true; }
+
+// 小地圖上方顯示方向控制的狀態，玩家才知道環的姿勢有沒有被讀到
+const STEER_LABEL = { right: '右轉', left: '左轉', up: '上升', down: '下潛' };
+function steerTxt() {
+  if (!ring.connected || ring.sim || ring.replay) return '';
+  if (!steer.has) return '\n手把沒傳動作資料';
+  const r = steer.raw || [0, 0, 0], rawTxt = `\n手把 x ${r[0].toFixed(2)}  y ${r[1].toFixed(2)}  z ${r[2].toFixed(2)}`;   // 除錯用：手把加速度計原始值（G）
+  const off = `（偏 ${Math.round(steer.off || 0)}°${steer.cal ? '' : '，預設方向'}）` + rawTxt;
+  if (steerHold > 0) return `\n環：出力中，先不轉向${off}`;
+  return steer.which === 'rest' ? `\n環：拿正${off}` : `\n環：${STEER_LABEL[steer.which]} ${Math.round(Math.abs(steer.turn || steer.climb) * 100)}%${off}`;
+}
+// ---------- 校正方向：依序擺 5 個姿勢，各停 1.5 秒 ----------
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let calP = 0, calSide = 0;
+async function calibrate() {
+  if (mode === 'cal') return;
+  if (!steer.has) { toast('還沒收到健身環手把的動作資料<br>（手把的動作感測器可能沒開，方向先用鍵盤）'); return; }
+  if (mode === 'task') endTask();
+  recordFree();
+  mode = 'cal'; document.body.classList.add('task');
+  const cal = {};
+  for (const [i, p] of POSES.entries()) {
+    coach.setMove(MOVES[p.move]); coach.setActive(true); calP = p.p ?? (p.key === 'rest' ? 0 : 1); calSide = p.side || 0;
+    for (let c = 3; c > 0; c--) { hintT = 0; hint(`校正方向 ${i + 1}/${POSES.length}　<b>${p.say}</b>　${c}`); await wait(1000); }
+    steer.startCapture(); hintT = 0; hint(`校正方向 ${i + 1}/${POSES.length}　<b>${p.label}</b>：停住…`); await wait(1500); steer.capture(p.key, cal);
+  }
+  const bad = steer.finish(cal);
+  mode = 'free'; setSwimMove(swimMove); document.body.classList.remove('task'); ringUI();
+  toast(bad.length ? `校正完成<br>「${bad.join('、')}」跟拿正的角度太像，分不出來，這幾個方向請用鍵盤` : '校正完成！<br>試試看側彎轉向、環舉高往後倒平上升、背捲下去環往前倒下潛');
+}
+
 // 結束：列出今天做的運動；按「回去繼續」可以接著玩
 const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
 // 出力換算：環上的力量 ≈ 健身房器材同樣的重量（靜態力量相等，沒扣器材摩擦），單手下壓另外比左右
@@ -1410,10 +1589,10 @@ function forceSummary() {
   const any = [...LOG.values()].some(e => e.kg.some(r => r.pulled));
   return lines.join('<br>') + `<div class="note">kg 由健身環讀數換算（體重計校正，R²=0.92，只校正了「壓」的方向）${any ? '；* 為「拉」的方向，未校正，僅供參考' : ''}${ring.sim ? '；⚠ 這次是模擬資料' : ''}</div>`;
 }
-let beforeEnd = 'swim';
+let beforeEnd = 'free';
 function endGame() {
-  if (mode === 'end') return;
-  if (mode === 'station') record();
+  if (mode === 'end' || mode === 'cal') return;
+  if (mode === 'task') record(); else recordFree();
   beforeEnd = mode; mode = 'end'; coach.setActive(false);
   const rows = [...LOG].map(([k, e]) => {
     const m = MOVES[k];
@@ -1424,28 +1603,29 @@ function endGame() {
   $('sumForce').innerHTML = forceSummary();
   const total = [...LOG.values()].reduce((a, e) => a + e.reps, 0);
   $('sumTable').innerHTML = rows ? `<tr><th>動作</th><th>類型</th><th>練到的肌肉</th><th>組數</th><th>次數</th><th>出力 kg</th></tr>${rows}` : '<tr><td>今天還沒有做完任何一下，下次見！</td></tr>';
-  $('sumFoot').innerHTML = `運動時間 <b>${Math.floor(playT / 60)} 分 ${Math.round(playT % 60)} 秒</b>　共 <b>${total}</b> 下　完成 <b>${game.stations}</b> 段　小魚 <b>${game.fish}</b> 隻　珍珠 <b>${game.pearls}</b> 顆　同伴 <b>${game.friends}</b> 群`;
+  $('sumFoot').innerHTML = `運動時間 <b>${Math.floor(playT / 60)} 分 ${Math.round(playT % 60)} 秒</b>　共 <b>${total}</b> 下　完成任務 <b>${solvedN()}</b> / ${STATIONS.length}　小魚 <b>${game.fish}</b> 隻　珍珠 <b>${game.pearls}</b> 顆　同伴 <b>${game.friends}</b> 群`;
   document.body.classList.add('ended');
 }
 function resume() {
   if (mode !== 'end') return;
-  // 全部做完了就重新開始一趟，否則接著做這段
-  if (stationIdx === STATIONS.length - 1 && STATIONS[stationIdx].solved) { location.reload(); return; }
+  if (STATIONS.every(s => s.solved)) { location.reload(); return; }   // 全做完了就重新開始
   document.body.classList.remove('ended');
-  mode = 'station'; coach.setActive(true);
+  mode = beforeEnd; coach.setActive(true);
 }
 $('endBtn').onclick = endGame;
 $('resume').onclick = resume;
 $('again').onclick = () => location.reload();
 addEventListener('keydown', e => {
-  if (e.code === 'Space' && mode === 'station') leave();
-  if (e.key === 'n' && mode !== 'end' && stationIdx < STATIONS.length - 1) jumpTo(stationIdx + 1);
+  if (e.code === 'Space' && !e.repeat && mode === 'task' && doneT < 0) endTask();
+  if (e.key === 'n' && mode !== 'end' && mode !== 'cal') { const nt = nearestTask(); if (nt) jumpTo(STATIONS.indexOf(nt)); }
   if (e.key === 'e' || e.key === 'Escape') mode === 'end' ? resume() : endGame();
   if (e.key === 'f') fast = !fast;
   if (e.key === 'h') document.body.classList.toggle('nohud');
+  if (e.key === 'k') document.body.classList.toggle('showkeys');
+  if (e.key === 'Tab') { e.preventDefault(); if (mode === 'free') nextSwimMove(); }
   if (e.key === 'z') { ring.zero(); toast('健身環已歸零'); }
+  if (e.key === 't' || e.key === 'y') { steer.flip(e.key === 't' ? 't' : 'y'); toast(e.key === 't' ? '左右轉向對調了' : '上升下潛對調了'); }
 });
-
 // ---------- 同伴：每完成兩站，多一群小動物跟著人魚游 ----------
 const FRIENDS = [
   { name: '一群黃色小魚', g: () => fishGeo(1, 0.42, ['#f5d000', '#fff6b0']), n: 8, size: 0.22 },
@@ -1486,9 +1666,9 @@ let snapCam = true;
 function updateCamera(dt, hp, fwd) {
   const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
   let wp, wl;
-  if (mode === 'station') {
-    const s = STATIONS[stationIdx], k = Math.min(1, waitT / 3);
-    const focus = s.kind === 'shark' ? SHARK.position : s.kind === 'gate' ? at(s, 12, 0).add(new THREE.Vector3(0, 9, 0)) : s.kind === 'temple' ? at(s, 6, -14).add(new THREE.Vector3(0, 6, 0)) : s.focus ? s.focus : hp.clone().add(fwd.clone().multiplyScalar(6));
+  if (mode === 'task' || mode === 'cal') {
+    const s = STATIONS[stationIdx], k = mode === 'cal' ? 1 : Math.min(1, waitT / 3);
+    const focus = mode === 'cal' ? hp.clone().addScaledVector(fwd, 6) : s.kind === 'shark' ? SHARK.position : s.tp;
     // 進站先從後面看機關，3 秒內轉到人魚斜前方（看得到她跟著教練做的動作）
     wp = hp.clone().addScaledVector(fwd, lerp(-7, 3.2, k)).addScaledVector(right, lerp(3, 5.5, k)).add(new THREE.Vector3(0, lerp(2.2, 1.6, k), 0));
     wl = hp.clone().add(new THREE.Vector3(0, 0.9, 0)).lerp(focus, lerp(0.55, 0.35, k));
@@ -1514,38 +1694,51 @@ stationFish(ST('fish')); stationShark(ST('shark')); stationCurrent(ST('current')
 for (const s of STATIONS) if (!s.set) ({ lantern: stationLantern, clam: stationClam, geyser: stationGeyser })[s.kind](s);
 mermaid();
 scene.traverse(o => { if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.5; });
-jumpTo(Q.has('view') ? Math.min(STATIONS.length, Math.max(1, +Q.get('view'))) - 1 : 0);
+// 每個任務的位置（人魚要游到這附近）：魚群在半空、神殿任務在圓頂金環旁、城門在門中間，其他在機關旁邊
+function taskPoint(s) {
+  if (s.kind === 'fish') return s.school.center.clone();
+  if (s.kind === 'shark') return at(s, 6, 0).add(new THREE.Vector3(0, 7, 0));
+  if (s.kind === 'temple') { const c = at(s, 6, -14), e = at(s, 6, -5); e.y = c.y + 10.5; return e; }   // 圓頂金環靠路這一側的上方
+  if (s.kind === 'current') return curve.getPointAt(s.u);
+  if (s.kind === 'gate') return at(s, 12, 0).add(new THREE.Vector3(0, 9, 0));
+  return s.focus.clone().add(new THREE.Vector3(0, 0.6, 0));
+}
+for (const s of STATIONS) s.tp = taskPoint(s);
+{ const p = curve.getPointAt(0.01), t = curve.getTangentAt(0.01); swim.pos.copy(p); swim.yaw = Math.atan2(t.x, t.z); swim.fwd.set(Math.sin(swim.yaw), 0, Math.cos(swim.yaw)); }
+setSwimMove(0);
+if (Q.has('view')) jumpTo(Math.min(STATIONS.length, Math.max(1, +Q.get('view'))) - 1);
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ---------- 主迴圈 ----------
 const clock = new THREE.Clock();
+const ctrlRows = { fwd: $('cFwd'), turn: $('cTurn'), up: $('cUp'), down: $('cDown') };
 function step(dt) {
   simT += dt; U.uTime.value = simT; grade.uniforms.uTime.value = simT;
-  let glide = 0;
-  if (mode === 'station') {
-    // 每做完一下，往目標游 1/reps 段（約 1.5 秒滑過去）；做完剛好到目標 → 拿獎勵，停 2.5 秒看機關變化，接著下一段
+  if (hintT > 0 && (hintT -= dt) <= 0) { hintEl.innerHTML = hintBase; hintEl.classList.remove('flash'); }
+  const cs = coach.state;
+  if (mode === 'free') freeSwim(dt);
+  else if (mode === 'task') {
+    // 停在任務點旁邊、面向任務，跟著教練做一組；做完拿獎勵，停 2.5 秒看機關變化，再回到自由游
     waitT += dt;
-    const s = STATIONS[stationIdx], cs = coach.state;
-    const target = s.startU + (s.u - s.startU) * Math.min(1, cs.done / cs.reps);
-    const du = (target - u) * (1 - Math.exp(-dt * (fast ? 8 : 2)));
-    u += du; glide = du / dt * pathLen;
+    const s = STATIONS[stationIdx];
+    swim.pos.lerp(s.stand, 1 - Math.exp(-dt * 1.5)); swim.speed = 0; swim.vy = 0; swim.turn = swim.climb = 0;
+    const want = Math.atan2(s.tp.x - swim.pos.x, s.tp.z - swim.pos.z);
+    swim.yaw += Math.atan2(Math.sin(want - swim.yaw), Math.cos(want - swim.yaw)) * (1 - Math.exp(-dt * 2));
+    swim.fwd.set(Math.sin(swim.yaw), 0, Math.cos(swim.yaw));
     if (cs.done > lastDone) { lastDone = cs.done; onRepDone(s); }
-    if (hintT > 0 && (hintT -= dt) <= 0) hint(s.hint);
-    if (doneT < 0 && cs.finished && (s.u - u) * pathLen < 0.4) { u = s.u; complete(); }
-    if (doneT >= 0) { doneT += dt; if (auto && doneT > 2.5) leave(); }
-  }
+    if (doneT < 0 && cs.finished) complete();
+    if (doneT >= 0) { doneT += dt; if (auto && doneT > 2.5) { if (s.kind === 'gate') { endTask(); endGame(); } else endTask(); } }
+  } else if (mode === 'cal') steer.sample();
   if (mode !== 'end') playT += dt;
-  const uu = Math.min(u, 0.999), hp = curve.getPointAt(uu), tan = curve.getTangentAt(uu), fwd = tan.clone().setY(0).normalize();
+  const hp = swim.pos.clone(), fwd = swim.fwd.clone(), yaw = swim.yaw;
   hp.y += Math.sin(simT * 1.3) * 0.15;
   hero.position.copy(hp);
-  const yaw = Math.atan2(fwd.x, fwd.z);
-  // 轉彎時微微傾斜
-  const ahead = curve.getTangentAt(Math.min(0.999, uu + 0.01)).setY(0).normalize(), turn = fwd.x * ahead.z - fwd.z * ahead.x;
-  // 到站時身體慢慢立起來（有上半身模型才立到接近直立，方便看動作）
-  mer.pitch = lerp(mer.pitch || 0, mode === 'station' ? (mer.rig ? 1.2 : 0.5) : 0, 0.04);
-  hero.rotation.set(-tan.y * 0.8 - mer.pitch, yaw, THREE.MathUtils.clamp(-turn * 40, -0.4, 0.4), 'YXZ');
-  animateMermaid(simT, false, coach.state.pose);
-  if (glide > 0.5) mer.kick.value = lerp(mer.kick.value, 1, 0.15);   // 往前游的時候尾巴用力擺
+  // 做任務、校正時身體立起來（看得到跟著教練做的動作）；自由游時身體平的，上下游時頭跟著抬或低
+  const upright = mode === 'task' || mode === 'cal';
+  mer.pitch = lerp(mer.pitch || 0, upright ? (mer.rig ? 1.2 : 0.5) : 0, 0.04);
+  mer.roll = lerp(mer.roll || 0, swim.turn * 0.35, 0.06);
+  hero.rotation.set(-swim.vy * 0.12 - mer.pitch, yaw, -mer.roll, 'YXZ');
+  animateMermaid(simT, !upright, cs.pose);   // 自由游時一直是游泳姿勢
   updateCamera(dt, hp, fwd);
   camFollow.position.set(camera.position.x, 0, camera.position.z);
   sun.position.copy(hp).addScaledVector(LIGHT_DIR, 80); sun.target.position.copy(hp);
@@ -1557,36 +1750,45 @@ function step(dt) {
   }
   snow.geometry.attributes.position.needsUpdate = true;
   // 事件
-  const st = stationIdx >= 0 ? STATIONS[stationIdx] : null, active = mode === 'station';
+  const st = stationIdx >= 0 ? STATIONS[stationIdx] : null, active = mode === 'task';
   const sk = SHARK.userData, sc = ST('shark');
-  if (active && st.kind === 'shark') { sk.r = lerp(sk.r, st.solved ? 30 : 6 + 4 * coach.state.p, st.solved ? 0.02 : 0.05); } else sk.r = lerp(sk.r, 14, 0.01);
+  if (active && st.kind === 'shark') { sk.r = lerp(sk.r, st.solved ? 30 : 6 + 4 * cs.p, st.solved ? 0.02 : 0.05); } else sk.r = lerp(sk.r, sc.solved ? 30 : 12, 0.01);
   sk.a += dt * 0.45;
   sharkMixer?.update(dt * (active && st.kind === 'shark' ? 1.6 : 1));
-  const sCenter = active && st.kind === 'shark' ? hp : curve.getPointAt(sc.u);
+  const sCenter = active && st.kind === 'shark' ? hp : sc.tp;
   SHARK.position.set(sCenter.x + Math.cos(sk.a) * sk.r, sCenter.y + 1 + Math.sin(sk.a * 2) * 0.6, sCenter.z + Math.sin(sk.a) * sk.r);
   SHARK.rotation.set(0, Math.atan2(-Math.sin(sk.a), Math.cos(sk.a)), 0.25);
   ST('current').flow = lerp(ST('current').flow, active && st.kind === 'current' ? 1 : 0, 0.03);
-  const fs = ST('fish').school; if (fs) { fs.hero = hp; fs.pull = hp.clone().add(fwd.clone().multiplyScalar(1.5)); fs.pullK = active && st.kind === 'fish' ? coach.state.p * 0.6 : 0; }
+  const fs = ST('fish').school; if (fs) { fs.hero = hp; fs.pull = hp.clone().add(fwd.clone().multiplyScalar(1.5)); fs.pullK = active && st.kind === 'fish' ? cs.p * 0.6 : 0; }
   if (GATE) GATE.power = lerp(GATE.power, GATE.target, dt * 0.8);
   for (const g of GLOWS) g.m.emissiveIntensity = g.base * (0.75 + 0.25 * Math.sin(simT * g.sp));
   for (const f of ANIM) f(simT);
   updateSchools(simT); updateCrew(simT, hp);
-  for (const s of STATIONS) if (s.fx) s.fx(dt, simT, active && s === st, coach.state.p, coach.state.done / coach.state.reps);
-  grade.uniforms.uLetter.value = lerp(grade.uniforms.uLetter.value, document.body.classList.contains('cine') ? 0.085 : 0, dt * 3);
-  if (ring.connected) { drive.p = ring.level(); drive.done = reps.length; drive.phase = ring.phase; coach.setDrive(drive); }
+  for (const s of STATIONS) if (s.fx) s.fx(dt, simT, active && s === st, cs.p, cs.done / cs.reps);
+  grade.uniforms.uLetter.value = lerp(grade.uniforms.uLetter.value, 0, dt * 3);
+  if (mode === 'cal') coach.setDrive({ p: calP, fix: calP, side: calSide, done: 0, phase: 'effort' });
+  else if (ring.connected) { drive.p = ring.level(); drive.done = mode === 'free' ? freeReps.length : reps.length; drive.phase = ring.phase; coach.setDrive(drive); }
+  else if (mode === 'free') coach.setDrive({ p: 0, done: 0, phase: 'rest' });   // 沒接環：教練照節奏示範，但不會自己算次數
   else if (Q.has('pose')) coach.setDrive({ p: +Q.get('pose'), done: 0, phase: 'effort' });   // 截圖用：把人魚固定在動作的某個進度
   else coach.setDrive(null);
   coach.update(dt);
-  updateForceHud();
-  drawRadar(hp, yaw);
-  const cs = coach.state;
+  if (active || mode === 'free') updateForceHud();
+  drawRadar(swim.pos, yaw);
+  // 介面
   ui.mname.textContent = cs.move.name; ui.muscle.textContent = cs.move.muscles;
-  ui.rep.textContent = active ? `${cs.rep} / ${cs.reps}` : '— / —';
-  ui.cue.textContent = active ? cs.cue : '游到下一站就開始';
+  ui.rep.textContent = active ? `${cs.rep} / ${cs.reps}` : mode === 'free' ? `${freeReps.length} / ${cs.reps}` : '— / —';
+  ui.cue.textContent = active || mode === 'free' ? cs.cue : mode === 'cal' ? '照著做，停住' : '';
+  ui.ctag.textContent = mode === 'free' ? '往前游的動作　按手把按鍵換下一個' : mode === 'cal' ? '校正方向' : '教練示範';
   ui.pearls.textContent = game.pearls;
-  ui.prog.textContent = `第 ${Math.max(0, stationIdx + 1)} / ${STATIONS.length} 段`;
-  ui.bar.style.width = (active ? cs.p * 100 : 0) + '%';
+  ui.prog.textContent = `任務 ${solvedN()} / ${STATIONS.length}`;
+  ui.bar.style.width = (active || mode === 'free' ? cs.p * 100 : 0) + '%';
+  ui.depth.textContent = `水深 ${Math.max(0, Math.round(SURF - swim.pos.y))} 公尺　速度 ${(mode === 'free' ? swim.real || 0 : 0).toFixed(1)} m/s` + steerTxt();
+  ctrlRows.fwd.classList.toggle('on', swim.speed > 1);
+  ctrlRows.turn.classList.toggle('on', Math.abs(swim.turn) > 0.15);
+  ctrlRows.up.classList.toggle('on', swim.climb > 0.15);
+  ctrlRows.down.classList.toggle('on', swim.climb < -0.15);
 }
+
 function render() {
   composer.render();
   const w = coachCanvas.clientWidth, h = coachCanvas.clientHeight;
@@ -1597,5 +1799,12 @@ function render() {
 const pre = +(Q.get('t') || 0);
 for (let k = 0; k < pre * 30; k++) step(1 / 30);
 document.body.classList.add('ready');
-window.__ready = true;
+window.__ready = true; window.__swim = swim;
+// 重拍 demo 用：腳本切換往前游的動作、開始重播出力、結束顯示結算
+window.__demo = {
+  move(key) { recordFree(); setSwimMove(SWIM_MOVES.indexOf(key)); hint(`換成「<b>${MOVES[key].name}</b>」`, 1.6); },
+  go() { ring.replayGo?.(); },
+  done: () => ring.replayDone?.(),
+  end() { endGame(); },
+};
 renderer.setAnimationLoop(() => { step(Math.min(0.05, clock.getDelta())); render(); });

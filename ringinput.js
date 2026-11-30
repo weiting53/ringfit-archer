@@ -11,13 +11,15 @@ const MIN_MS = 350;  // 一下至少要用力這麼久，太短當雜訊
 const STILL = 25;    // 放鬆時，|最近變化| 小於這個才更新基準
 export const kgOf = d => Math.max(0, KG_A * Math.abs(d) + KG_B);
 
-export function createRing({ sim = false } = {}) {
+export function createRing({ sim = false, replay = null } = {}) {
   const R = {
     connected: false, raw: 0, base: null, delta: 0, kg: 0,
     phase: 'idle',          // idle 還沒歸零／rest 放鬆／effort 用力中／settle 剛放開
     peak: 0, effortMs: 0,
     hist: [],               // 最近 8 秒 { t, d }
     onRep: null,            // 每做完一下呼叫 onRep({ peak, kg, pulled, ms })
+    onImu: null,            // 手把加速度計 onImu(ax, ay, az)，單位 G（給轉向用）
+    onButton: null,         // 手把按鍵剛按下 onButton('A')
     ref: 900,               // 進度條滿格的 Δ，會跟著玩家最好的出力調整
     error: '',
   };
@@ -70,12 +72,26 @@ export function createRing({ sim = false } = {}) {
   R.connect = async () => {
     R.error = '';
     try {
-      await connectRing(v => feed(v));
+      await connectRing(v => feed(v), (ax, ay, az) => R.onImu?.(ax, ay, az), b => R.onButton?.(b));
       R.connected = true;
       setTimeout(R.zero, 600);
     } catch (e) { R.error = e.message; throw e; }
   };
 
+  // ?replay=檔案.json：重播之前真的玩過、從錄影讀出來的 kg（{ fps, kg: [...] }），用來重拍遊戲畫面。
+  // 換回環的讀數（kg → Δ），走跟真的環一樣的判斷（哪時算一下、峰值多少）。呼叫 R.replayGo() 才開始播。
+  if (replay) {
+    R.connected = true; R.replay = true;
+    let data = null, t0 = null;
+    fetch(replay).then(r => r.json()).then(d => { data = d; });
+    R.replayGo = () => { t0 = performance.now(); };
+    R.replayDone = () => !!data && t0 !== null && (performance.now() - t0) / 1000 * data.fps >= data.kg.length;
+    setInterval(() => {
+      let kg = 0;
+      if (data && t0 !== null) { const i = Math.floor((performance.now() - t0) / 1000 * data.fps); kg = data.kg[Math.min(i, data.kg.length - 1)] || 0; if (i >= data.kg.length) kg = 0; }
+      feed(3360 + (kg > 0 ? (kg - KG_B) / KG_A : 0));
+    }, 15);
+  }
   // ?simring：只給沒有健身環的截圖測試用，出力是假的，不要拿來拍 demo
   if (sim) {
     R.connected = true; R.sim = true;

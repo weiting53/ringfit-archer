@@ -16,6 +16,19 @@ const sym = (L, pole) => ({ L, R: V(-L.x, L.y, L.z), poleL: pole, poleR: V(-pole
 // 頭的轉動中心在脖子（胸口座標 y=0.45），頭上某一點跟著頭轉之後的位置
 const NECK = V(0, 0.45, 0);
 const headPoint = (local, rot) => local.clone().applyEuler(new THREE.Euler(...rot)).add(NECK);
+// 多段動作：給幾個關鍵姿勢（t = 0~1），中間平滑內插
+function keyframes(K) {
+  const mix = (a, b, u) => a.map((v, i) => lerp(v, b[i], u));
+  return p => {
+    let i = 0; while (i < K.length - 2 && p > K[i + 1].t) i++;
+    const a = K[i], b = K[i + 1], u = ease(Math.min(1, Math.max(0, (p - a.t) / (b.t - a.t))));
+    const n = k => lerp(a[k], b[k], u);
+    return {
+      ...sym(V(...mix(a.L, b.L, u)), V(...mix(a.pole, b.pole, u))),
+      chest: [n('chest'), 0, 0], head: [n('head'), 0, 0], ring: { rot: [n('ring'), 0, 0] },
+    };
+  };
+}
 
 // 動作表：依「強化、強化、伸展」穿插的順序見 sea.js 的 ROUTE
 export const MOVES = {
@@ -28,14 +41,21 @@ export const MOVES = {
       ring: { rot: [-0.35 * p, 0, 0], sy: 1 - 0.06 * p },
     }),
   },
+  // 照教練影片：反手握環立在胸前 → 往前推、背一節一節捲下去（環往前倒到膝蓋前）
+  // → 手往前伸直、身體前傾 → 環舉到頭頂轉平、挺胸 → 收回胸前。整段是一個循環，不是來回。
+  // 接健身環時人魚只跟到「往前推、伸直」那半段（driveMap），出力越大推越遠
   worm: {
-    name: '脊椎毛毛蟲', type: 'str', muscles: '前鋸肌・脊椎分節', reps: 5, tempo: STR, view: -1.1,
-    cues: ['手心朝外，往前推、背拱起來', '肩胛骨往前滑，停一下', '一節一節捲回來', '坐直，吸氣'],
-    pose: p => ({
-      ...sym(V(0.235 - 0.02 * p, 0.22 + 0.12 * p, 0.3 + 0.24 * p), V(1, -0.6, -0.2)),
-      chest: [0.3 * p, 0, 0], head: [0.3 * p, 0, 0],
-      ring: { rot: [0, 0, 0] },
-    }),
+    name: '脊椎毛毛蟲', type: 'str', muscles: '前鋸肌・脊椎分節', reps: 5, tempo: [6.5, 0, 0, 0.8], view: -1.1,
+    cues: ['反手握環，往前推、背一節一節捲下去', '推到最遠，肩胛骨往前滑', '環舉到頭頂，轉平、挺胸', '收回胸前，坐直吸氣'],
+    cueAt: p => p < 0.42 ? 0 : p < 0.62 ? 1 : p < 0.86 ? 2 : 3,
+    driveMap: p => 0.55 * p,
+    pose: keyframes([
+      { t: 0, L: [0.235, 0.24, 0.32], pole: [1, -0.6, -0.2], chest: 0, head: 0, ring: 0 },
+      { t: 0.3, L: [0.22, 0.02, 0.5], pole: [1, -0.4, -0.4], chest: 0.6, head: 0.65, ring: 0.45 },
+      { t: 0.55, L: [0.22, 0.62, 0.45], pole: [1, -0.6, 0], chest: 0.6, head: 0.15, ring: -0.6 },
+      { t: 0.8, L: [0.24, 0.86, 0.06], pole: [1, 0, -0.3], chest: -0.12, head: -0.2, ring: -1.45 },
+      { t: 1, L: [0.235, 0.24, 0.32], pole: [1, -0.6, -0.2], chest: 0, head: 0, ring: 0 },
+    ]),
   },
   trap: {
     name: '中下斜方・菱形肌', type: 'str', muscles: '中下斜方肌・大小菱形肌', reps: 5, tempo: STR, view: -1.1,
@@ -67,6 +87,16 @@ export const MOVES = {
       ...sym(V(0.13 + 0.13 * p, 0.08, 0.27 - 0.04 * p), V(0.3, -1, -0.3)),
       chest: [-0.04 * p, 0, 0], head: [0, 0, 0],
       ring: { rot: [Math.PI / 2, 0, 0], sx: 1 + 0.06 * p },
+    }),
+  },
+  // 轉彎用（只在校正方向時出現）：環拿在胸前，身體側彎，環像方向盤一樣跟著往同一邊倒
+  lean: {
+    name: '側彎轉向', type: 'hold', muscles: '側腹・腰方肌', reps: 5, tempo: HOLD, view: 0, sided: true,
+    cues: HOLD_CUES,
+    pose: (p, s) => ({
+      ...sym(V(0.235, 0.24, 0.32), V(1, -0.6, -0.2)),
+      chest: [0, 0, -s * 0.35 * p], head: [0, 0, -s * 0.12 * p],
+      ring: { rot: [0, 0, -s * 0.45 * p] },
     }),
   },
   // ---------- 伸展 ----------
@@ -359,12 +389,15 @@ export function createCoach() {
     else if (t < a + b + c) { p = 1 - ease((t - a - b) / c); i = 2; }
     else { p = 0; i = 3; }
     if (finished && useDrive) { p = 0.06 + 0.03 * Math.sin(performance.now() / 600); i = -1; }
-    const s = move.sided && (useDrive ? tdone : done) % 2 ? -1 : 1;
-    const ps = move.sided && done % 2 ? -1 : 1;
+    if (drive && drive.fix != null) { p = drive.fix; i = 1; }   // 校正方向：教練停在指定姿勢
+    const s = drive?.side || (move.sided && (useDrive ? tdone : done) % 2 ? -1 : 1);   // drive.side：校正時指定哪一側
+    const ps = drive?.side || (move.sided && done % 2 ? -1 : 1);
     let pp = p;
     if (useDrive) {
       // 先算玩家的姿勢存起來，再算教練示範的姿勢（教練框畫的是後者）
       pp = active && !finished ? drive.p : 0.06;
+      if (drive.fix != null) pp = drive.fix;
+      else if (move.driveMap) pp = move.driveMap(pp);
       pose(pp, ps); copyOut();
       state.pose = outP;
     } else state.pose = out;
@@ -381,8 +414,10 @@ export function createCoach() {
     else if (state.finished) state.cue = '這組完成！';
     else if (useDrive) {
       // 提示跟著玩家：放鬆時告訴他怎麼做，用力時叫他停住，剛放開時提醒放鬆讓環回原位
-      state.cue = drive.phase === 'effort' ? move.cues[1] : drive.phase === 'settle' ? '放鬆，讓環回到原位' : move.cues[0] + sideTxt;
-    } else state.cue = move.cues[i] + (i <= 1 ? sideTxt : '');
+      state.cue = drive.phase === 'effort' ? move.cues[1] : drive.phase === 'settle' ? '放鬆，讓環回到原位'
+        : move.cueAt && i >= 0 ? move.cues[move.cueAt(p)] : move.cues[0] + sideTxt;
+    } else if (move.cueAt && i >= 0) state.cue = move.cues[move.cueAt(p)];
+    else state.cue = move.cues[i] + (i <= 1 ? sideTxt : '');
     state.phaseIndex = i;
     state.move = move;
     state.p = pp;
