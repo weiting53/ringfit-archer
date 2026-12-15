@@ -143,10 +143,12 @@ float caust(vec2 uv, float time){
     c += 1.0/length(vec2(p.x / (sin(i.x+t)/inten), p.y / (cos(i.y+t)/inten))); }
   c /= 4.0; c = 1.17-pow(c, 1.4); return pow(abs(c), 8.0); }`;
 // 水面光紋＋藻類：照在朝上的面，越深越淡
-function seaMat(mat, { caustic = 1, algae = 0, algaeCol = '#2f6b4f', sway = 0 } = {}) {
+// tri：三向投影貼圖（沒有 uv 的網格，例如程序化石頭），用世界座標貼，triScale = 每公尺幾次
+function seaMat(mat, { caustic = 1, algae = 0, algaeCol = '#2f6b4f', sway = 0, tri = null, triScale = 0.5 } = {}) {
   mat.onBeforeCompile = sh => {
     sh.uniforms.uTime = U.uTime;
     sh.uniforms.uAlgae = { value: new THREE.Color(algaeCol) };
+    if (tri) sh.uniforms.uTri = { value: tri };
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec3 vWP; varying vec3 vWN;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         ${sway ? `vec3 ip0 = vec3(0.);
@@ -162,8 +164,11 @@ function seaMat(mat, { caustic = 1, algae = 0, algaeCol = '#2f6b4f', sway = 0 } 
           wpm = instanceMatrix * wpm; wn = mat3(instanceMatrix) * wn;
         #endif
         vWP = (modelMatrix * wpm).xyz; vWN = normalize(mat3(modelMatrix) * wn);`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec3 uAlgae; varying vec3 vWP; varying vec3 vWN;' + GLSL_NOISE)
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec3 uAlgae; varying vec3 vWP; varying vec3 vWN;' + (tri ? 'uniform sampler2D uTri;' : '') + GLSL_NOISE)
       .replace('#include <color_fragment>', `#include <color_fragment>
+        ${tri ? `vec3 bw = pow(abs(vWN), vec3(4.)); bw /= dot(bw, vec3(1.));
+        vec3 tx = texture2D(uTri, vWP.zy*${triScale.toFixed(3)}).rgb*bw.x + texture2D(uTri, vWP.xz*${triScale.toFixed(3)}).rgb*bw.y + texture2D(uTri, vWP.xy*${triScale.toFixed(3)}).rgb*bw.z;
+        diffuseColor.rgb = tx * (0.55 + diffuseColor.rgb * 0.9);` : ''}
         ${algae ? `float an = vnoise(vWP.xz*0.7 + vWP.y*0.4)*0.6 + vnoise(vWP.xz*2.9)*0.4;
         float alg = smoothstep(0.3, 0.85, vWN.y*0.7 + an*0.6 - 0.15) * ${algae.toFixed(2)};
         diffuseColor.rgb = mix(diffuseColor.rgb, uAlgae*(0.7+an*0.6), alg);` : ''}`)
@@ -200,7 +205,13 @@ const STONE = canvasTex(512, (g, s) => {
 });
 
 const marble = seaMat(new THREE.MeshStandardMaterial({ map: STONE, color: 0xe6e1d6, roughness: 0.75 }), { algae: 0.9, algaeCol: '#3e6e55' });
-const rockMat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), { algae: 0.7, algaeCol: '#41594a' });
+// 石頭：Codex 畫的礁岩貼圖（textures/rock_albedo.jpg）三向投影貼上去；載不到就換成白圖（等於只剩原本的頂點色）
+const ROCK_TEX = new THREE.TextureLoader().load('textures/rock_albedo.jpg', undefined, undefined, () => {
+  const c = document.createElement('canvas'); c.width = c.height = 4; const g = c.getContext('2d'); g.fillStyle = '#9a9a9a'; g.fillRect(0, 0, 4, 4);
+  ROCK_TEX.image = c; ROCK_TEX.needsUpdate = true;
+});
+ROCK_TEX.wrapS = ROCK_TEX.wrapT = THREE.RepeatWrapping; ROCK_TEX.colorSpace = THREE.SRGBColorSpace; ROCK_TEX.anisotropy = 8;
+const rockMat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), { algae: 0.45, algaeCol: '#41594a', tri: ROCK_TEX, triScale: 0.35 });
 const gold = new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.9, roughness: 0.3, emissive: 0x3a2400 });
 const GLOWS = [], ANIM = [];
 
@@ -266,7 +277,59 @@ function scatterRocks() {
 }
 
 // ---------- 海帶、珊瑚、海葵 ----------
-function kelp() {
+// 海帶：一根細莖＋沿莖交錯長出的葉片（葉片用 Codex 畫的 textures/kelp_blade.png，透明背景）。
+// 不用半透明排序，改 alphaTest；鏡頭靠近 1.5~4.5 公尺內的海帶用網點慢慢淡掉，不會整片綠擋住畫面
+async function kelp() {
+  const groves = Array.from({ length: 22 }, () => { const st = pick(PS), a = rand() * 6.28, d = rr(10, 40); return [st.x + Math.cos(a) * d, st.z + Math.sin(a) * d]; });
+  const N = LOW ? 700 : 1500, spots = [];
+  for (let tries = 0; spots.length < N && tries < N * 5; tries++) {
+    const [gx, gz] = pick(groves), x = gx + rr(-9, 9), z = gz + rr(-9, 9);
+    if (distPath(x, z) < 7.5) continue;
+    spots.push([x, z, rand() * 6.28, rr(0.7, 1.3), rr(6, 16)]);
+  }
+  const blade = await tex('textures/kelp_blade.png');
+  if (!blade) return kelpOld(spots);
+  const parts = [];
+  // 以一株 10 公尺高的海帶建模（單位公尺），每株用等比例縮放 0.6~1.6 倍，葉片才不會被拉歪
+  const KH = 10;
+  // 莖：細長的十字片（從哪個角度看都有寬度），貼圖用葉片底部的莖那一小塊
+  for (const ry of [0, Math.PI / 2]) {
+    const st = new THREE.PlaneGeometry(0.06, KH, 1, 16).translate(0, KH / 2, 0).rotateY(ry), uv = st.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.48 + uv.getX(i) * 0.04, uv.getY(i) * 0.05);
+    parts.push(st);
+  }
+  // 葉片：沿莖交錯（黃金角轉一圈），往上斜長，長 1.1 公尺
+  const NB = 11, BL = 1.1, BW = 0.42;
+  for (let b = 0; b < NB; b++) {
+    const y = 0.9 + b / NB * (KH - 1.6), side = b % 2 ? 1 : -1;
+    const bl = new THREE.PlaneGeometry(BW, BL, 1, 4).translate(0, BL / 2, 0);
+    const pp = bl.attributes.position;
+    for (let i = 0; i < pp.count; i++) { const t = pp.getY(i) / BL; pp.setZ(i, Math.sin(t * Math.PI) * 0.12 * side); }   // 葉片微彎
+    bl.rotateZ(-side * 0.5).rotateY(b * 2.39).translate(0, y, 0);
+    parts.push(bl);
+  }
+  const tip = new THREE.PlaneGeometry(BW, BL * 1.1, 1, 4).translate(0, KH - 0.3 + BL * 0.55, 0); parts.push(tip, tip.clone().rotateY(Math.PI / 2));
+  const g = mergeGeometries(parts.map(p => p.toNonIndexed()));
+  g.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ map: blade, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.55, emissive: 0x1a2a08, emissiveIntensity: 0.6 });
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uTime = U.uTime;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec3 vKW;').replace('#include <begin_vertex>', `#include <begin_vertex>
+      vec3 ip = instanceMatrix[3].xyz; float y = position.y / ${KH.toFixed(1)};
+      transformed.x += (sin(uTime*0.6 + ip.x*0.2 + y*2.5)*0.35 + sin(uTime*1.1 + ip.z*0.3 + y*4.0)*0.12) * y * y * 1.3;
+      transformed.z += cos(uTime*0.5 + ip.z*0.2 + y*2.0) * 0.25 * y * y * 1.3;
+      vKW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vKW;').replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+      float kd = distance(vKW, cameraPosition);
+      if (kd < 4.5 && fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) > smoothstep(1.5, 4.5, kd)) discard;`);
+  };
+  const im = new THREE.InstancedMesh(g, mat, spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), pp = new THREE.Vector3();
+  spots.forEach(([x, z, ry, w, h], k) => { m.compose(pp.set(x, seabed(x, z) - 0.2, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), s.setScalar(h / KH * w)); im.setMatrixAt(k, m); });
+  scene.add(im);
+}
+// 舊版海帶（扁平長條，貼圖載不到時用）
+function kelpOld(spots) {
   const H = 1, g = new THREE.PlaneGeometry(0.7, H, 1, 24); g.translate(0, H / 2, 0);
   { const p = g.attributes.position; for (let i = 0; i < p.count; i++) { const y = p.getY(i); p.setX(i, p.getX(i) * (0.6 + 0.4 * Math.sin(y * 9)) ); p.setZ(i, Math.sin(y * 14) * 0.08); } g.computeVertexNormals(); }
   const col = [], p = g.attributes.position; for (let i = 0; i < p.count; i++) { const y = p.getY(i); col.push(lerp(0.28, 0.75, y), lerp(0.34, 0.62, y), lerp(0.12, 0.2, y)); }
@@ -279,20 +342,20 @@ function kelp() {
       transformed.x += (sin(uTime*0.6 + ip.x*0.2 + y*2.5)*0.35 + sin(uTime*1.1 + ip.z*0.3 + y*4.0)*0.12) * y * y;
       transformed.z += cos(uTime*0.5 + ip.z*0.2 + y*2.0) * 0.25 * y * y;`);
   };
-  const N = LOW ? 700 : 1500, im = new THREE.InstancedMesh(g, mat, N);
+  const im = new THREE.InstancedMesh(g, mat, spots.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), pp = new THREE.Vector3();
-  let k = 0, tries = 0;
-  // 成片的海帶林
-  const groves = Array.from({ length: 22 }, () => { const st = pick(PS), a = rand() * 6.28, d = rr(10, 40); return [st.x + Math.cos(a) * d, st.z + Math.sin(a) * d]; });
-  while (k < N && tries++ < N * 5) {
-    const [gx, gz] = pick(groves), x = gx + rr(-9, 9), z = gz + rr(-9, 9);
-    if (distPath(x, z) < 7.5) continue;
-    const h = rr(6, 16);
-    m.compose(pp.set(x, seabed(x, z) - 0.2, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6.28), s.set(rr(0.7, 1.3), h, 1));
-    im.setMatrixAt(k++, m);
-  }
-  im.count = k; scene.add(im);
+  spots.forEach(([x, z, ry, w, h], k) => { m.compose(pp.set(x, seabed(x, z) - 0.2, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), s.set(w, h, 1)); im.setMatrixAt(k, m); });
+  scene.add(im);
 }
+// Codex 用 Blender 建的礁石模型（models/reef/reef.glb，產生程式 make_reef.py）：分枝／腦／桌形珊瑚、管狀海綿、海葵、巨蚌上下殼。
+// 載不到就用下面程序化的版本；?procreef 強制用舊版
+const REEF = Q.has('procreef') ? Promise.resolve(null) : new GLTFLoader().loadAsync('models/reef/reef.glb').then(gl => {
+  const m = {}; gl.scene.updateMatrixWorld(true);
+  gl.scene.traverse(o => { if (o.isMesh) m[o.name] = o; });
+  return m;
+}).catch(e => { console.warn('reef.glb 載入失敗，用程序化珊瑚', e); return null; });
+const TEX = new THREE.TextureLoader();
+const tex = (url, srgb = true) => new Promise(res => TEX.load(url, t => { if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; res(t); }, undefined, () => res(null)));
 const CORAL_COLS = ['#ff7a8a', '#ff9f5a', '#c77dff', '#ffd166', '#f25f8a', '#7ae0c8'];
 function coralGeos() {
   const out = [];
@@ -332,34 +395,55 @@ function seaFanGeo() {
   });
   return tex;
 }
-function corals() {
-  const geos = coralGeos();
-  const mat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, emissive: 0x120608 }), { caustic: 0.8 });
-  const lists = geos.map(() => []);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+async function corals() {
+  // 位置先用固定的亂數排好（不管模型有沒有載到，場景配置都一樣）
   const reefs = [ST('fish').p, ST('temple').p, ...Array.from({ length: 16 }, () => pick(PS))];
+  const spots = [];
   for (let i = 0; i < (LOW ? 700 : 1400); i++) {
     const c = pick(reefs), a = rand() * 6.28, d = rr(3, 22), x = c.x + Math.cos(a) * d, z = c.z + Math.sin(a) * d;
     if (distPath(x, z) < 2.5) continue;
-    const t = Math.floor(rand() * geos.length), sc = rr(0.6, 1.8);
-    m.compose(p.set(x, seabed(x, z) - 0.05, z), q.setFromEuler(new THREE.Euler(rr(-0.15, 0.15), rand() * 6.28, rr(-0.15, 0.15))), s.setScalar(sc));
+    spots.push([x, z, rand(), rr(0.6, 1.8), rr(-0.15, 0.15), rand() * 6.28, rr(-0.15, 0.15)]);
+  }
+  const fanSpots = [], anSpots = [];
+  while (fanSpots.length < 220) { const c = pick(reefs), x = c.x + rr(-18, 18), z = c.z + rr(-18, 18); if (distPath(x, z) < 3) continue; fanSpots.push([x, z, rr(0.6, 1.6), rand() * 6.28, rand()]); }
+  while (anSpots.length < 260) { const c = pick(reefs), x = c.x + rr(-15, 15), z = c.z + rr(-15, 15); if (distPath(x, z) < 2.5) continue; anSpots.push([x, z, rr(0.8, 1.8), rand() * 6.28]); }
+  const [R, fanImg] = await Promise.all([REEF, tex('textures/sea_fan.png')]);
+
+  // 珊瑚：有 Blender 模型就用模型（分枝珊瑚出現機率加倍），沒有就用程序化的
+  const geos = R ? [R.coral_staghorn, R.coral_staghorn, R.coral_brain, R.coral_table, R.coral_tubes].map(o => o.geometry) : coralGeos();
+  const sizeK = R ? [1.25, 1.1, 1, 0.9, 1] : geos.map(() => 1);
+  const mat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, emissive: 0x120608 }), { caustic: 0.8 });
+  const lists = geos.map(() => []);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  for (const [x, z, r, sc, ex, ey, ez] of spots) {
+    const t = Math.floor(r * geos.length);
+    m.compose(p.set(x, seabed(x, z) - 0.05, z), q.setFromEuler(new THREE.Euler(ex, ey, ez)), s.setScalar(sc * sizeK[t]));
     lists[t].push(m.clone());
   }
   lists.forEach((l, i) => { const im = new THREE.InstancedMesh(geos[i], mat, l.length); l.forEach((mm, k) => im.setMatrixAt(k, mm)); im.castShadow = true; im.receiveShadow = true; scene.add(im); });
-  // 海扇
-  const fanTex = seaFanGeo();
-  const fanMat = seaMat(new THREE.MeshStandardMaterial({ alphaMap: fanTex, alphaTest: 0.4, side: THREE.DoubleSide, color: 0xc2416b, roughness: 0.8 }), { caustic: 0.6, sway: 0.03 });
+  // 海扇：Codex 畫的海扇圖（textures/sea_fan.png，透明背景）；載不到用程序化的分枝
+  const fanMat = seaMat(fanImg
+    ? new THREE.MeshStandardMaterial({ map: fanImg, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.8, emissive: 0x200810 })
+    : new THREE.MeshStandardMaterial({ alphaMap: seaFanGeo(), alphaTest: 0.4, side: THREE.DoubleSide, color: 0xc2416b, roughness: 0.8 }), { caustic: 0.6, sway: 0.03 });
+  const fanCols = fanImg ? ['#ffffff', '#ffb27a', '#d6a8ff', '#ffe08a'] : ['#c2416b', '#e0703a', '#8e4fd1', '#d9c24a'];
   const fg = new THREE.PlaneGeometry(1.6, 1.6).translate(0, 0.8, 0);
-  const fans = new THREE.InstancedMesh(fg, fanMat, 220); let k = 0;
-  while (k < 220) { const c = pick(reefs), x = c.x + rr(-18, 18), z = c.z + rr(-18, 18); if (distPath(x, z) < 3) continue; const sc = rr(0.6, 1.6); m.compose(p.set(x, seabed(x, z), z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6.28), s.setScalar(sc)); fans.setMatrixAt(k, m); fans.setColorAt(k, new THREE.Color(pick(['#c2416b', '#e0703a', '#8e4fd1', '#d9c24a']))); k++; }
+  const fans = new THREE.InstancedMesh(fg, fanMat, fanSpots.length);
+  fanSpots.forEach(([x, z, sc, ry, cr], k) => { m.compose(p.set(x, seabed(x, z), z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), s.setScalar(sc)); fans.setMatrixAt(k, m); fans.setColorAt(k, new THREE.Color(fanCols[Math.floor(cr * fanCols.length)])); });
   scene.add(fans);
-  // 海葵：一束細觸手
+  // 海葵：有模型用模型，沒有就一束細觸手
+  if (R) {
+    const am = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: 0x401020 }), { caustic: 0.5, sway: 0.6 });
+    const an = new THREE.InstancedMesh(R.anemone.geometry, am, anSpots.length);
+    anSpots.forEach(([x, z, sc, ry], k) => { m.compose(p.set(x, seabed(x, z), z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), s.setScalar(sc * 1.9)); an.setMatrixAt(k, m); });
+    scene.add(an);
+    return;
+  }
   const tent = [];
   for (let i = 0; i < 40; i++) { const a = rand() * 6.28, r = rr(0, 0.25); tent.push(new THREE.CylinderGeometry(0.012, 0.025, 0.5, 4, 6).translate(Math.cos(a) * r, 0.25, Math.sin(a) * r)); }
   const ag = withColor(mergeGeometries(tent), (c, x, y) => c.set('#ff9fd0').lerp(new THREE.Color('#fff0f8'), smooth(0.2, 0.5, y)));
   const am = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: 0x401020 }), { caustic: 0.5, sway: 0.25 });
-  const an = new THREE.InstancedMesh(ag, am, 260); k = 0;
-  while (k < 260) { const c = pick(reefs), x = c.x + rr(-15, 15), z = c.z + rr(-15, 15); if (distPath(x, z) < 2.5) continue; m.compose(p.set(x, seabed(x, z), z), q.identity(), s.setScalar(rr(0.8, 1.8))); an.setMatrixAt(k++, m); }
+  const an = new THREE.InstancedMesh(ag, am, anSpots.length);
+  anSpots.forEach(([x, z, sc], k) => { m.compose(p.set(x, seabed(x, z), z), q.identity(), s.setScalar(sc)); an.setMatrixAt(k, m); });
   scene.add(an);
 }
 
@@ -453,13 +537,16 @@ function updateSchools(t) {
     const a = t * sc.speed + sc.ph;
     const lead = new THREE.Vector3(Math.cos(a) * sc.radius, Math.sin(a * 2) * 1.2 + sc.height, Math.sin(a) * sc.radius * 0.7).add(sc.center);
     const vel = new THREE.Vector3(-Math.sin(a), Math.cos(a * 2) * 0.3, Math.cos(a) * 0.7).normalize();
+    // 每條魚每格都要算，不要在迴圈裡 new Vector3（上千條魚 × 每秒 60 格會一直觸發 GC 卡頓）
     sc.fish.forEach((f, i) => {
       const lag = 0.02 * (i % 7);
-      SP.copy(lead).add(f.off).addScaledVector(vel, -lag * 20).add(new THREE.Vector3(Math.sin(t * 0.7 + f.ph) * 0.6, Math.sin(t * 0.9 + f.ph * 2) * 0.4, Math.cos(t * 0.6 + f.ph) * 0.6));
+      SP.copy(lead).add(f.off).addScaledVector(vel, -lag * 20);
+      SP.x += Math.sin(t * 0.7 + f.ph) * 0.6; SP.y += Math.sin(t * 0.9 + f.ph * 2) * 0.4; SP.z += Math.cos(t * 0.6 + f.ph) * 0.6;
       if (sc.pull) SP.lerp(sc.pull, sc.pullK);
       // 撈到的小魚：繞著人魚游，跟著她走
-      if (f.caught && sc.hero) { const b = t * 1.6 + f.caught * 1.3; SP.copy(sc.hero).add(new THREE.Vector3(Math.cos(b) * 1.1, 0.9 + Math.sin(b * 2) * 0.25, Math.sin(b) * 1.1)); }
-      SQ.setFromUnitVectors(SZ, SD.copy(vel).add(new THREE.Vector3(Math.cos(t + f.ph) * 0.15, 0, Math.sin(t + f.ph) * 0.15)).normalize());
+      if (f.caught && sc.hero) { const b = t * 1.6 + f.caught * 1.3; SP.copy(sc.hero); SP.x += Math.cos(b) * 1.1; SP.y += 0.9 + Math.sin(b * 2) * 0.25; SP.z += Math.sin(b) * 1.1; }
+      SD.copy(vel); SD.x += Math.cos(t + f.ph) * 0.15; SD.z += Math.sin(t + f.ph) * 0.15;
+      SQ.setFromUnitVectors(SZ, SD.normalize());
       SM.compose(SP, SQ, SS.setScalar(f.sc)); sc.im.setMatrixAt(i, SM);
     });
     sc.im.instanceMatrix.needsUpdate = true;
@@ -696,6 +783,18 @@ function stationClam(s) {
   const inner = new THREE.Mesh(new THREE.CircleGeometry(1.42, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xfbe3ea, roughness: 0.3, metalness: 0.2 })); inner.position.y = 0.56; g.add(inner);
   const pmat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff0e0, emissiveIntensity: 0.2, roughness: 0.1, metalness: 0.3 });
   const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.28, 24, 16), pmat); pearl.position.y = 0.85; g.add(pearl);
+  // 換成 Codex 用 Blender 建的巨蚌（有波浪狀的殼和藍綠色外套膜）；clam_top 的原點就在後緣鉸鏈，繞 x 轉就打開。
+  // 載不到就留上面的半球殼，貼上 Codex 畫的蚌殼紋路
+  let pearlY = 0.85;
+  REEF.then(R => {
+    if (!R) { tex('textures/clam_shell.jpg').then(t => { if (!t) return; t.wrapS = THREE.RepeatWrapping; t.repeat.set(3, 1); smat.map = t; smat.color.set(0xffffff); smat.needsUpdate = true; }); return; }
+    const cmat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, side: THREE.DoubleSide, emissive: 0x101820 }), { algae: 0.25, algaeCol: '#6b5a7a' });
+    g.remove(bottom, inner); hinge.remove(top);
+    const b = new THREE.Mesh(R.clam_bottom.geometry, cmat); b.castShadow = b.receiveShadow = true; g.add(b);
+    hinge.position.copy(R.clam_top.position);
+    const tp = new THREE.Mesh(R.clam_top.geometry, cmat); tp.castShadow = true; hinge.add(tp);
+    pearlY = 0.7; pearl.position.set(0, pearlY, -0.1);
+  });
   s.focus = c.clone().add(new THREE.Vector3(0, 1, 0));
   let open = 0, glow = 0;
   s.fx = (dt, t, act, p, prog) => {
@@ -704,7 +803,7 @@ function stationClam(s) {
     glow = lerp(glow, s.solved ? 1 : 0, Math.min(1, dt * 1.5));
     hinge.rotation.x = open * 1.05;
     pmat.emissiveIntensity = 0.2 + glow * 2.5 + open * 0.5;
-    pearl.position.y = 0.85 + glow * (0.5 + 0.1 * Math.sin(t * 2));
+    pearl.position.y = pearlY + glow * (0.5 + 0.1 * Math.sin(t * 2));
   };
   s.reset = () => { s.solved = false; };
 }
@@ -1296,7 +1395,9 @@ ring.onRep = r => {
 };
 const steer = createSteer();
 ring.onImu = steer.feed;
-ring.onButton = () => { if (mode === 'free') nextSwimMove(); else if (mode === 'task' && doneT < 0) { endTask(); nextSwimMove(); } };   // 按手把任一鍵：換下一個往前游的動作（任務中按 = 先離開再換）   // 按手把任一鍵：換下一個往前游的動作
+ring.onButton = () => { if (mode === 'free') nextSwimMove(); else if (mode === 'task' && doneT < 0) { endTask(); nextSwimMove(); } };   // 按手把任一鍵：換下一個往前游的動作（任務中按 = 先離開再換）
+// 手把沒訊號／斷線：出力已在 ringinput 歸 0，這裡更新按鈕並告訴玩家
+ring.onLost = why => { ringUI(); toast(why === 'disconnect' ? '健身環斷線了<br>按右上「連接健身環」重新連線' : '健身環沒有訊號<br>手把可能沒電或離太遠'); };
 const ringBtn = document.getElementById('ringBtn'), calBtn = document.getElementById('calBtn'), fstate = document.getElementById('fstate');
 function ringUI() {
   document.body.classList.toggle('noring', !ring.connected && !Q.has('forcepanel'));
@@ -1324,7 +1425,7 @@ function updateForceHud() {
   const m = stationIdx >= 0 ? MOVES[STATIONS[stationIdx].move] : null;
   const pulled = ring.delta < -150;
   fkg.innerHTML = `${ring.kg.toFixed(1)}<small>kg</small>${pulled ? '<span class="warn">* 拉的方向未校正</span>' : ''}`;
-  fstate.textContent = ring.phase === 'effort' ? '用力中' : ring.phase === 'settle' ? '回穩中' : (m && m.type === 'hold' ? '伸展：不計出力' : '放鬆・已歸零');
+  fstate.textContent = ring.lost ? '沒有訊號' : ring.phase === 'effort' ? '用力中' : ring.phase === 'settle' ? '回穩中' : (m && m.type === 'hold' ? '伸展：不計出力' : '放鬆・已歸零');
   fstate.className = ring.phase === 'effort' ? 'on' : '';
   drawForce(fcurve, ring);
 }
@@ -1492,7 +1593,7 @@ function startTask(i) {
   s.stand.y = Math.max(s.tp.y - 0.6, seabed(s.stand.x, s.stand.z) + 1.5);
   lastDone = 0; hintT = 0; hint(`<b>${s.name}</b>　${s.hint}<span class="skip">按手把按鍵或空白鍵 先離開</span>`);
   if (s.reset) s.reset();
-  s.logged = false;
+  s.logged = null;
   coach.setMove(m); coach.setActive(true);
   reps = []; drawReps(); ring.zero();
   document.body.classList.add('task');
@@ -1505,14 +1606,18 @@ function endTask() {
   mode = 'free'; setSwimMove(swimMove); document.body.classList.remove('task');
   swim.speed = 0;
 }
-// 把這個任務做了幾下記到紀錄裡（做完、離開、中途結束都會記，同一次只記一次）
+// 把這個任務做了幾下記到紀錄裡（做完、離開、中途結束都會記）。
+// 只補記上次記到之後新做的部分：按「今天到這裡」看紀錄、再「回去繼續」做完，後面幾下也會記到，組數只算一次
 function record() {
   const s = STATIONS[stationIdx], cs = coach.state, n = cs.done;
-  if (!s || s.logged || n <= 0) return;
-  s.logged = true;
+  if (!s) return;
+  const lg = s.logged || (s.logged = { n: 0, kg: 0, hold: 0 });
+  if (n <= lg.n) return;
   const e = LOG.get(s.move) || { sets: 0, reps: 0, holdSec: 0, kg: [] };
-  e.sets++; e.reps += n; e.holdSec += cs.holdSec; LOG.set(s.move, e);
-  if (cs.driven) e.kg.push(...reps);
+  if (!lg.n) e.sets++;
+  e.reps += n - lg.n; e.holdSec += cs.holdSec - lg.hold; LOG.set(s.move, e);
+  if (cs.driven) { e.kg.push(...reps.slice(lg.kg)); lg.kg = reps.length; }
+  lg.n = n; lg.hold = cs.holdSec;
 }
 function complete() {
   const s = STATIONS[stationIdx];
@@ -1541,7 +1646,8 @@ const STEER_LABEL = { right: '右轉', left: '左轉', up: '上升', down: '下�
 function steerTxt() {
   if (!ring.connected || ring.sim || ring.replay) return '';
   if (!steer.has) return '\n手把沒傳動作資料';
-  const r = steer.raw || [0, 0, 0], rawTxt = `\n手把 x ${r[0].toFixed(2)}  y ${r[1].toFixed(2)}  z ${r[2].toFixed(2)}`;   // 除錯用：手把加速度計原始值（G）
+  if (ring.lost) return '\n健身環沒有訊號';
+  const r = steer.raw || [0, 0, 0], rawTxt = Q.has('debug') ? `\n手把 x ${r[0].toFixed(2)}  y ${r[1].toFixed(2)}  z ${r[2].toFixed(2)}` : '';   // 除錯用：手把加速度計原始值（G），?debug 才顯示
   const off = `（偏 ${Math.round(steer.off || 0)}°${steer.cal ? '' : '，預設方向'}）` + rawTxt;
   if (steerHold > 0) return `\n環：出力中，先不轉向${off}`;
   return steer.which === 'rest' ? `\n環：拿正${off}` : `\n環：${STEER_LABEL[steer.which]} ${Math.round(Math.abs(steer.turn || steer.climb) * 100)}%${off}`;
@@ -1615,16 +1721,19 @@ function resume() {
 $('endBtn').onclick = endGame;
 $('resume').onclick = resume;
 $('again').onclick = () => location.reload();
+// 用 e.code（實體按鍵）判斷：按住 Shift 下潛時 e.key 會變大寫、中文輸入法開著時 e.key 是 'Process'，都會讓按鍵失靈
 addEventListener('keydown', e => {
-  if (e.code === 'Space' && !e.repeat && mode === 'task' && doneT < 0) endTask();
-  if (e.key === 'n' && mode !== 'end' && mode !== 'cal') { const nt = nearestTask(); if (nt) jumpTo(STATIONS.indexOf(nt)); }
-  if (e.key === 'e' || e.key === 'Escape') mode === 'end' ? resume() : endGame();
-  if (e.key === 'f') fast = !fast;
-  if (e.key === 'h') document.body.classList.toggle('nohud');
-  if (e.key === 'k') document.body.classList.toggle('showkeys');
-  if (e.key === 'Tab') { e.preventDefault(); if (mode === 'free') nextSwimMove(); }
-  if (e.key === 'z') { ring.zero(); toast('健身環已歸零'); }
-  if (e.key === 't' || e.key === 'y') { steer.flip(e.key === 't' ? 't' : 'y'); toast(e.key === 't' ? '左右轉向對調了' : '上升下潛對調了'); }
+  if (e.repeat && e.code !== 'Tab') return;
+  const c = e.code;
+  if (c === 'Space' && mode === 'task' && doneT < 0) endTask();
+  if (c === 'KeyN' && mode !== 'end' && mode !== 'cal') { const nt = nearestTask(); if (nt) jumpTo(STATIONS.indexOf(nt)); }
+  if (c === 'KeyE' || c === 'Escape') mode === 'end' ? resume() : endGame();
+  if (c === 'KeyF') fast = !fast;
+  if (c === 'KeyH') document.body.classList.toggle('nohud');
+  if (c === 'KeyK') document.body.classList.toggle('showkeys');
+  if (c === 'Tab') { e.preventDefault(); if (mode === 'free' && !e.repeat) nextSwimMove(); }
+  if (c === 'KeyZ') { ring.zero(); toast('健身環已歸零'); }
+  if (c === 'KeyT' || c === 'KeyY') { steer.flip(c === 'KeyT' ? 't' : 'y'); toast(c === 'KeyT' ? '左右轉向對調了' : '上升下潛對調了'); }
 });
 // ---------- 同伴：每完成兩站，多一群小動物跟著人魚游 ----------
 const FRIENDS = [

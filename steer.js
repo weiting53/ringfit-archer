@@ -26,7 +26,7 @@ export function createSteer() {
 
   S.feed = (ax, ay, az) => {
     if (!ax && !ay && !az) return;          // IMU 沒開時整包是 0
-    S.has = true; S.raw = [ax, ay, az]; g.lerp(tmp.set(ax, ay, az), 0.08);
+    S.has = true; S.t = performance.now(); S.raw = [ax, ay, az]; g.lerp(tmp.set(ax, ay, az), 0.08);
   };
   S.now = () => g.clone().normalize();
 
@@ -47,6 +47,7 @@ export function createSteer() {
   S.update = () => {
     S.turn = 0; S.climb = 0; S.which = 'rest'; S.off = 0;
     if (!S.has) return;
+    if (performance.now() - S.t > 500) return;   // 手把斷線／沒資料：最後一筆會停在原本的傾斜，不能拿來一直轉彎
     const v = S.now();
     if (!S.cal) {
       // 還沒校正：用預設的軸。實測環拿正時重力約 (0, 0.1, -1)；環像方向盤往旁邊倒 → x 變大，往前／後倒 → y 變大

@@ -24,8 +24,12 @@ export function createRing({ sim = false, replay = null } = {}) {
     error: '',
   };
   let lastRaw = null, offT = 0, startT = 0, ema = null, zeroReq = false, stillT = 0;
+  let lastFeedT = 0;              // 最後一次收到環的讀數（訊號中斷偵測用）
+  let resetSign = 0, resetMag = 0, resetT = -1e9;// 用力太久被強制歸零時，那一下的方向和時間（放開時會出現反方向的假出力）
 
   function feed(raw, now = performance.now()) {
+    lastFeedT = now;
+    if (R.lost) { R.lost = false; zeroReq = true; }   // 訊號回來：重新歸零
     R.raw = raw;
     if (ema === null) ema = raw;
     const jitter = Math.abs(raw - ema); ema += (raw - ema) * 0.2;
@@ -46,7 +50,12 @@ export function createRing({ sim = false, replay = null } = {}) {
     } else {
       if (a > Math.abs(R.peak)) R.peak = d;
       // 用力超過 6 秒還沒放開，而且環是穩的：多半是基準錯了（例如歸零時正在用力），重新歸零，這下不算
-      if (now - startT > 6000 && stillT && now - stillT > 1000) { R.base = raw; R.phase = 'rest'; R.delta = 0; return; }
+      if (now - startT > 6000 && stillT && now - stillT > 1000) { resetSign = Math.sign(d); resetMag = Math.abs(d); resetT = now; R.base = raw; R.phase = 'rest'; R.delta = 0; R.kg = 0; return; }
+      // 剛被強制歸零（例如一直壓著超過 6 秒）之後放開：讀數會往反方向跳一大段，那不是出力。
+      // 10 秒內出現反方向、而且環已經穩住 0.4 秒 → 直接當新的基準，這下不算
+      if (now - resetT < 10000 && Math.sign(d) === -resetSign && Math.abs(a - resetMag) < resetMag * 0.5 && stillT && now - stillT > 400) {
+        R.base = raw; R.phase = 'rest'; R.delta = 0; R.kg = 0; resetT = -1e9; return;
+      }
       if (a < OFF) {
         offT = offT || now;
         if (now - offT > OFF_MS) {
@@ -67,14 +76,26 @@ export function createRing({ sim = false, replay = null } = {}) {
 
   // 0~1：目前出力占進度條的多少（給人魚、場景、進度條用）
   R.level = () => Math.min(1, Math.abs(R.delta) / R.ref);
+  let watch = null;
   R.zero = () => { zeroReq = true; };
 
   R.connect = async () => {
     R.error = '';
     try {
-      await connectRing(v => feed(v), (ax, ay, az) => R.onImu?.(ax, ay, az), b => R.onButton?.(b));
-      R.connected = true;
+      const dev = await connectRing(v => feed(v), (ax, ay, az) => R.onImu?.(ax, ay, az), b => R.onButton?.(b));
+      R.connected = true; lastFeedT = performance.now();
       setTimeout(R.zero, 600);
+      // 手把斷線（沒電、離太遠）：讀數會停在最後一個值，人魚會一直被當成在出力往前游。
+      // 超過 0.8 秒沒收到讀數就把出力歸 0；藍牙真的斷掉就標成未連線，讓玩家可以重連
+      if (!watch) watch = setInterval(() => {
+        if (R.connected && !R.lost && performance.now() - lastFeedT > 800) {
+          R.lost = true; R.delta = 0; R.kg = 0; R.phase = 'idle'; R.hist.length = 0; R.onLost?.('stale');
+        }
+      }, 250);
+      navigator.hid?.addEventListener('disconnect', e => {
+        if (e.device !== dev || !R.connected) return;
+        R.connected = false; R.lost = true; R.delta = 0; R.kg = 0; R.phase = 'idle'; R.hist.length = 0; R.onLost?.('disconnect');
+      });
     } catch (e) { R.error = e.message; throw e; }
   };
 
