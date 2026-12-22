@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ringbound｜健身環體感遊戲</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #06222e; color: #e8f6f8; font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  main { width: min(640px, 90vw); padding: 40px 0; }
+  h1 { margin: 0 0 6px; font-size: 34px; letter-spacing: 2px; }
+  p { margin: 0 0 22px; color: #a9cfd6; line-height: 1.7; }
+  a.game { display: block; margin: 12px 0; padding: 18px 22px; border: 1px solid #2a6577; border-radius: 12px; background: #0b3342; color: inherit; text-decoration: none; }
+  a.game:hover { background: #10445a; border-color: #7fe8f0; }
+  a.game b { display: block; font-size: 20px; margin-bottom: 4px; }
+  a.game span { color: #a9cfd6; font-size: 14px; }
+  small { display: block; margin-top: 26px; color: #7ba3ab; line-height: 1.7; }
+  small a { color: #7fe8f0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RINGBOUND</h1>
+  <p>用 Nintendo Switch 健身環（Ring-Con）＋ Joy-Con 在電腦瀏覽器玩的體感遊戲。沒有健身環也能用鍵盤玩。</p>
+  <a class="game" href="海底亞特蘭提斯.html"><b>海底亞特蘭提斯</b><span>人魚在海底自由游，跟著教練做 8 個上半身動作。鍵盤：方向鍵游、空白上升、Shift 下潛、Enter 開始任務</span></a>
+  <a class="game" href="森林遺跡.html"><b>森林遺跡</b><span>森林場景的原型</span></a>
+  <a class="game" href="末日弓箭手.html"><b>末日弓箭手</b><span>拉環射箭</span></a>
+  <a class="game" href="健身環測量.html"><b>健身環測量</b><span>看健身環的原始數值（要接健身環）</span></a>
+  <small>
+    連健身環需要 Chrome 或 Edge（WebHID），Joy-Con 先用藍牙配對到電腦。<br>
+    線上版不會存運動紀錄；要存紀錄請下載後用 <code>python server.py</code> 在本機開。<br>
+    這是課程專題的原型，不是醫療器材，也不宣稱任何檢測或療效。<br>
+    <a href="https://github.com/weiting53/ringfit-archer">原始碼與說明</a>
+  </small>
+</main>
+</body>
+</html>
