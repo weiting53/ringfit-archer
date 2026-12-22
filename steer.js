@@ -19,22 +19,24 @@ const MIN_SEP = 15, DEAD = 6;   // 度
 
 export function createSteer() {
   const g = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3();
-  const S = { has: false, cal: null, turn: 0, climb: 0, which: 'rest', sep: {}, flipT: 1, flipY: 1 };
+  const S = { has: false, cal: null, turn: 0, climb: 0, which: 'rest', sep: {}, flipT: 1, flipY: 1, th0: null };
   try { const f = JSON.parse(localStorage.getItem('sea-steer-flip') || '{}'); S.flipT = f.t || 1; S.flipY = f.y || 1; } catch (e) {}
   S.flip = axis => { if (axis === 't') S.flipT *= -1; else S.flipY *= -1; try { localStorage.setItem('sea-steer-flip', JSON.stringify({ t: S.flipT, y: S.flipY })); } catch (e) {} };
-  try { const c = JSON.parse(localStorage.getItem(KEY)); if (c && c.rest) S.cal = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, new THREE.Vector3(...v)])); } catch (e) {}
+  try { const c = JSON.parse(localStorage.getItem(KEY)); if (c && POSES.every(p => Array.isArray(c[p.key]) && Math.hypot(...c[p.key]) > 0.5)) S.cal = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, new THREE.Vector3(...v)])); } catch (e) {}   // 存壞的（零向量、缺方向）就當沒校正
 
   S.feed = (ax, ay, az) => {
     if (!ax && !ay && !az) return;          // IMU 沒開時整包是 0
     S.has = true; S.t = performance.now(); S.raw = [ax, ay, az]; g.lerp(tmp.set(ax, ay, az), 0.08);
   };
   S.now = () => g.clone().normalize();
+  S.center = () => { const v = S.now(); S.th0 = Math.hypot(v.x, v.y) > 0.5 ? Math.atan2(v.x, v.y) : null; };   // 現在的環 = 方向盤正中
 
   // 校正：依序擺 POSES 的姿勢，每個姿勢由外面呼叫 S.capture(key) 記下平均方向
   let acc = null, n = 0;
   S.startCapture = () => { acc = new THREE.Vector3(); n = 0; };
   S.sample = () => { if (acc) { acc.add(S.now()); n++; } };
-  S.capture = (key, into) => { into[key] = acc.clone().divideScalar(Math.max(1, n)).normalize(); acc = null; };
+  // 回傳有沒有取到樣本；沒取到（n = 0）就不寫，不然會存成零向量，之後轉向完全沒反應
+  S.capture = (key, into) => { const ok = n > 0 && acc.lengthSq() > 0; if (ok) into[key] = acc.clone().divideScalar(n).normalize(); acc = null; return ok; };
   S.finish = cal => {
     S.cal = cal; S.sep = {};
     for (const p of POSES) if (p.key !== 'rest') S.sep[p.key] = THREE.MathUtils.radToDeg(cal[p.key].angleTo(cal.rest));
@@ -50,14 +52,28 @@ export function createSteer() {
     if (performance.now() - S.t > 500) return;   // 手把斷線／沒資料：最後一筆會停在原本的傾斜，不能拿來一直轉彎
     const v = S.now();
     if (!S.cal) {
-      // 還沒校正：用預設的軸。實測環拿正時重力約 (0, 0.1, -1)；環像方向盤往旁邊倒 → x 變大，往前／後倒 → y 變大
+      // 還沒校正：用預設的軸（12/21 實測紀錄）。手把的 z 軸 = 環面的法線：環平放 z≈-1；環立在胸前像方向盤時重力在環面上（y≈±1）。
+      // 轉彎 = 方向盤轉的角度（重力在環面上轉了幾度），只有環立著（|z| 小）時才算，
+      //   做動作時環平舉、翻過來都不會被當成轉彎（之前用 x 直接算，環一歪就一直轉，會原地繞圈）
+      // 上升／下潛 = 環往後／往前倒（z），倒超過約 35° 才算，這時不轉彎
       // 方向相反的話按 T（左右）或 Y（上下）對調，會記住
-      const dz = a => Math.sign(a) * Math.min(1, Math.max(0, (Math.abs(a) - 0.2) / 0.4));
-      S.turn = dz(v.x) * S.flipT; S.climb = dz(v.y - 0.1) * S.flipY;
-      S.off = THREE.MathUtils.radToDeg(Math.acos(Math.min(1, Math.max(-1, -v.z))));
-      if (Math.abs(S.turn) >= Math.abs(S.climb) && S.turn) S.which = S.turn > 0 ? 'right' : 'left';
-      else if (S.climb) S.which = S.climb > 0 ? 'up' : 'down';
-      if (S.which === 'right' || S.which === 'left') S.climb = 0; else S.turn = 0;   // 一次只做一件事
+      const inPlane = Math.hypot(v.x, v.y);
+      S.off = THREE.MathUtils.radToDeg(Math.atan2(Math.abs(v.z), inPlane));   // 環離「立正」倒了幾度
+      if (Math.abs(v.z) > 0.57) {
+        const k = Math.min(1, (Math.abs(v.z) - 0.57) / 0.3);
+        S.climb = Math.sign(v.z) * k * S.flipY; S.which = S.climb > 0 ? 'up' : 'down';
+      } else if (inPlane > 0.5) {
+        // 方向盤轉角：重力在環面上的角度，跟「正中」比。正中 = 第一次把環立起來（環面上的重力 > 0.85）時的角度，
+        // 之後按手把 + 或鍵盤 Z 可以重設。手把裝在環的哪個位置都能用（紀錄裡做動作時環會翻來翻去，猜固定的軸會猜錯）
+        const th = Math.atan2(v.x, v.y);
+        if (S.th0 == null && inPlane > 0.85) S.th0 = th;
+        if (S.th0 == null) return;
+        const ang = THREE.MathUtils.radToDeg(Math.atan2(Math.sin(th - S.th0), Math.cos(th - S.th0)));
+        S.off = Math.abs(ang);
+        const k = Math.sign(ang) * Math.min(1, Math.max(0, (Math.abs(ang) - 12) / 33));   // 12° 內不轉，45° 轉到最快
+        S.turn = k * S.flipT;
+        if (S.turn) S.which = S.turn > 0 ? 'right' : 'left';
+      }
       return;
     }
     let best = 'rest', bd = v.angleTo(S.cal.rest);

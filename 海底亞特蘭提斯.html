@@ -110,8 +110,8 @@
   #sumForce:empty { display: none; }
   #sumForce b { color: var(--gold); }
   #sumForce .note { font-size: 12px; opacity: .65; }
-  #lr { display: flex; gap: 10px; align-items: center; margin: 4px 0; }
-  #lr .bar2 { height: 12px; border-radius: 6px; }
+  .lr { display: flex; gap: 10px; align-items: center; margin: 4px 0; }
+  .lr .bar2 { height: 12px; border-radius: 6px; }
   #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #04161f; font-family: 'Noto Serif TC', serif; font-size: 22px; letter-spacing: .3em; transition: opacity 1s; }
   body.ready #loading { opacity: 0; pointer-events: none; }
   @media (max-width: 700px) { #coach { width: 92vw; } #radar { width: 110px; height: 110px; bottom: auto; top: 90px; } #keys { display: none; } #status { top: auto; bottom: 140px; right: 12px; } #title { font-size: 40px; } }
@@ -128,7 +128,8 @@
   <div class="row" id="cTurn"><b>轉彎</b><span>環拿胸前側彎，像方向盤往左／右倒</span><kbd>←</kbd><kbd>→</kbd></div>
   <div class="row" id="cUp"><b>上升</b><span>毛毛蟲舉高，環往後倒平</span><kbd>空白</kbd></div>
   <div class="row" id="cDown"><b>下潛</b><span>毛毛蟲捲下，環往前倒</span><kbd>Shift</kbd></div>
-  <div class="row"><b>換動作</b><span>按手把上任一個按鍵</span><kbd>Tab</kbd></div>
+  <div class="row"><b>換動作</b><span>按手把 Y、R 或 ZR</span><kbd>Tab</kbd></div>
+  <div class="row"><b>任務</b><span>靠近時按 A 開始、做到一半按 X 離開</span><kbd>Enter</kbd></div>
 </div>
 <div class="hud" id="coach">
   <div id="coachView"><canvas id="coachCanvas"></canvas></div>
@@ -148,7 +149,7 @@
   <div id="freps"></div>
 </div>
 <div class="hud" id="status"><span id="prog"></span><button id="ringBtn">連接健身環</button><button id="calBtn" hidden>校正方向</button><span id="pearlBox"><i></i><span id="pearls">0</span></span><button id="endBtn">今天到這裡</button></div>
-<div class="hud" id="keys"><kbd>N</kbd> 去最近的任務　<kbd>F</kbd> 快游　<kbd>E</kbd> 結束<br><kbd>H</kbd> 隱藏介面　<kbd>Z</kbd> 環歸零　<kbd>K</kbd> 收起說明</div>
+<div class="hud" id="keys"><kbd>N</kbd> 去最近的任務　<kbd>F</kbd> 快游　<kbd>G</kbd> 全螢幕　<kbd>E</kbd> 結束<br><kbd>H</kbd> 隱藏介面　<kbd>Z</kbd> 環歸零　<kbd>M</kbd> 音效　<kbd>K</kbd> 收起說明</div>
 <div class="hud" id="toast"></div>
 <div class="hud" id="hint"></div>
 <div id="fader"></div>

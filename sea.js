@@ -14,6 +14,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { createCoach, MOVES } from './coach.js';
 import { createRing, drawForce, kgOf } from './ringinput.js';
 import { createSteer, POSES } from './steer.js';
+import { createSeaSound } from './seasound.js';
 
 const Q = new URLSearchParams(location.search);
 const LOW = Q.has('low');
@@ -72,6 +73,22 @@ function distPath(x, z) {
   const i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j;
   return lerp(lerp(DF[j * DF_N + i], DF[j * DF_N + i + 1], a), lerp(DF[(j + 1) * DF_N + i], DF[(j + 1) * DF_N + i + 1], a), b);
 }
+// ---------- 海溝（支線，可以不去） ----------
+// 從第 3、4 個任務中間的路線旁邊岔出去，往外 120 公尺、一路往下到水深 90 公尺左右；越深越暗，裡面是會發光的生物和水晶。
+// a：入口（離路線 24 公尺）、dir：往裡面的方向、len：長度。海溝不是直的，左右蛇行 7 公尺。
+const TR = (() => {
+  const u = 0.415, p = flat.getPointAt(u), t = flat.getTangentAt(u), r = new THREE.Vector3(-t.z, 0, t.x); if (r.x > 0) r.negate();
+  return { a: p.clone().addScaledVector(r, 24), dir: r, len: 120, t: 0, al: 0, IN: 7, OUT: 17, W: 11, seen: false, found: false, m: 0 };   // m：seabed() 最後算的那一點有多「在海溝裡」（0 外面 ~ 1 溝底）
+})();
+const trenchWig = al => Math.sin(al * 0.07) * 7 * smooth(0, 25, al);
+// 到海溝中線的水平距離；順便記下 TR.al（沿著海溝走了幾公尺）、TR.t（0 入口 ~ 1 最裡面）
+function trenchD(x, z) {
+  const rx = x - TR.a.x, rz = z - TR.a.z, al = rx * TR.dir.x + rz * TR.dir.z, c = Math.min(TR.len, Math.max(0, al));
+  TR.al = c; TR.t = c / TR.len;
+  return Math.hypot(-rx * TR.dir.z + rz * TR.dir.x - trenchWig(c), al - c);
+}
+const trenchPoint = (al, side = 0) => { const w = side + trenchWig(Math.min(TR.len, Math.max(0, al))), x = TR.a.x + TR.dir.x * al - TR.dir.z * w, z = TR.a.z + TR.dir.z * al + TR.dir.x * w; return new THREE.Vector3(x, 0, z); };
+const trenchFloor = t => lerp(-4, -55, smooth(0, 0.55, t));
 const CANYON = ST('current');
 function seabed(x, z) {
   const d = distPath(x, z);
@@ -86,6 +103,18 @@ function seabed(x, z) {
   h += walls * smooth(8, 30, d) * (0.6 + 0.4 * smooth(-0.2, 0.4, fbm(x * 0.03, z * 0.03, 3)));
   // 終點之後：往下開成大盆地，城市在裡面
   h -= smooth(10, 60, beyond) * 18;
+  // 海溝：中線 7 公尺內是溝底，往外到 17 公尺是陡壁
+  // 岩壁不是平滑的斜坡：邊緣用雜訊推進推出（凸出的岩脊、凹進去的裂縫），高度再切成一階一階的岩層
+  const td = trenchD(x, z); TR.m = 0;
+  if (td < TR.OUT + 4) {
+    const tn = td + fbm(x * 0.13, z * 0.13, 3) * 3.2 + fbm(x * 0.5, z * 0.5, 2) * 0.5;
+    let m = 1 - smooth(TR.IN, TR.OUT, tn);
+    if (m > 0) {
+      const st = m * 6 + fbm(x * 0.05 + 9, z * 0.05, 2) * 0.9, fl = Math.floor(st);
+      m = Math.min(1, Math.max(0, lerp(m, (fl + smooth(0.3, 0.7, st - fl)) / 6, 0.7 * smooth(0.05, 0.2, TR.t))));
+      h = lerp(h, trenchFloor(TR.t) + fbm(x * 0.08, z * 0.08, 2) * 1.3 + fbm(x * 0.35, z * 0.35, 2) * 0.35, m); TR.m = m;
+    }
+  }
   return h;
 }
 const ROUTE_H = 4.2;
@@ -128,10 +157,12 @@ sun.castShadow = true; sun.shadow.mapSize.set(LOW ? 1024 : 2048, LOW ? 1024 : 20
 Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 200 });
 sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
-scene.add(new THREE.HemisphereLight(0x7fd8ea, 0x0b2630, 1.6));
+const hemi = new THREE.HemisphereLight(0x7fd8ea, 0x0b2630, 1.6); scene.add(hemi);
+const FOG0 = FOG.clone(), FOG_DEEP = new THREE.Color('#020b16');   // 潛進海溝時霧色往這個深藍黑靠
 
 // ---------- 共用 shader 片段 ----------
-const U = { uTime: { value: 0 } };
+// uHero、uHeroB：人魚身體的頭端和尾端（海帶擋到她時淡掉；海帶、海扇、海葵、珊瑚被她游過時往兩邊撥開）
+const U = { uTime: { value: 0 }, uHero: { value: new THREE.Vector3() }, uHeroB: { value: new THREE.Vector3() } };
 const GLSL_NOISE = `
 float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
 float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
@@ -144,12 +175,13 @@ float caust(vec2 uv, float time){
   c /= 4.0; c = 1.17-pow(c, 1.4); return pow(abs(c), 8.0); }`;
 // 水面光紋＋藻類：照在朝上的面，越深越淡
 // tri：三向投影貼圖（沒有 uv 的網格，例如程序化石頭），用世界座標貼，triScale = 每公尺幾次
-function seaMat(mat, { caustic = 1, algae = 0, algaeCol = '#2f6b4f', sway = 0, tri = null, triScale = 0.5 } = {}) {
+// part：被人魚撥開的幅度（公尺，0 = 不動）；partH：離根部多高以上才會動（模型自己的座標）
+function seaMat(mat, { caustic = 1, algae = 0, algaeCol = '#2f6b4f', sway = 0, tri = null, triScale = 0.5, triMask = false, part = 0, partH = 0.5 } = {}) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uTime = U.uTime;
+    sh.uniforms.uTime = U.uTime; sh.uniforms.uHero = U.uHero; sh.uniforms.uHeroB = U.uHeroB;
     sh.uniforms.uAlgae = { value: new THREE.Color(algaeCol) };
     if (tri) sh.uniforms.uTri = { value: tri };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec3 vWP; varying vec3 vWN;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec3 uHero; uniform vec3 uHeroB; varying vec3 vWP; varying vec3 vWN;' + (triMask ? 'attribute float triK; varying float vTriK;' : ''))
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         ${sway ? `vec3 ip0 = vec3(0.);
         #ifdef USE_INSTANCING
@@ -157,18 +189,31 @@ function seaMat(mat, { caustic = 1, algae = 0, algaeCol = '#2f6b4f', sway = 0, t
         #endif
         float hh = max(position.y, 0.0);
         transformed.x += sin(uTime*0.9 + ip0.x*0.3 + position.y*0.35) * hh * ${sway.toFixed(4)};
-        transformed.z += cos(uTime*0.7 + ip0.z*0.3 + position.y*0.3) * hh * ${(sway * 0.6).toFixed(4)};` : ''}`)
+        transformed.z += cos(uTime*0.7 + ip0.z*0.3 + position.y*0.3) * hh * ${(sway * 0.6).toFixed(4)};` : ''}
+        ${part ? `{ vec4 pw = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          pw = instanceMatrix * pw;
+        #endif
+        pw = modelMatrix * pw;
+        vec3 hab = uHeroB - uHero; float ht = clamp(dot(pw.xyz - uHero, hab) / max(dot(hab, hab), 1e-4), 0., 1.);
+        vec3 hdv = pw.xyz - (uHero + hab * ht);
+        float pk = (1. - smoothstep(0.4, 2.0, length(hdv))) * smoothstep(0.0, ${partH.toFixed(2)}, position.y) * ${part.toFixed(2)};
+        vec2 pdir = normalize(hdv.xz + vec2(1e-4)); vec3 poff = vec3(pdir.x, 0., pdir.y) * pk;
+        #ifdef USE_INSTANCING
+          poff = inverse(mat3(instanceMatrix)) * poff;
+        #endif
+        transformed += poff; }` : ''}`)
       .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
         vec4 wpm = vec4(transformed,1.0); vec3 wn = objectNormal;
         #ifdef USE_INSTANCING
           wpm = instanceMatrix * wpm; wn = mat3(instanceMatrix) * wn;
         #endif
-        vWP = (modelMatrix * wpm).xyz; vWN = normalize(mat3(modelMatrix) * wn);`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec3 uAlgae; varying vec3 vWP; varying vec3 vWN;' + (tri ? 'uniform sampler2D uTri;' : '') + GLSL_NOISE)
+        vWP = (modelMatrix * wpm).xyz; vWN = normalize(mat3(modelMatrix) * wn);${triMask ? ' vTriK = triK;' : ''}`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec3 uAlgae; varying vec3 vWP; varying vec3 vWN;' + (tri ? 'uniform sampler2D uTri;' : '') + (triMask ? 'varying float vTriK;' : '') + GLSL_NOISE)
       .replace('#include <color_fragment>', `#include <color_fragment>
         ${tri ? `vec3 bw = pow(abs(vWN), vec3(4.)); bw /= dot(bw, vec3(1.));
         vec3 tx = texture2D(uTri, vWP.zy*${triScale.toFixed(3)}).rgb*bw.x + texture2D(uTri, vWP.xz*${triScale.toFixed(3)}).rgb*bw.y + texture2D(uTri, vWP.xy*${triScale.toFixed(3)}).rgb*bw.z;
-        diffuseColor.rgb = tx * (0.55 + diffuseColor.rgb * 0.9);` : ''}
+        diffuseColor.rgb = ${triMask ? 'mix(diffuseColor.rgb, tx * (0.55 + diffuseColor.rgb * 0.9), vTriK)' : 'tx * (0.55 + diffuseColor.rgb * 0.9)'};` : ''}
         ${algae ? `float an = vnoise(vWP.xz*0.7 + vWP.y*0.4)*0.6 + vnoise(vWP.xz*2.9)*0.4;
         float alg = smoothstep(0.3, 0.85, vWN.y*0.7 + an*0.6 - 0.15) * ${algae.toFixed(2)};
         diffuseColor.rgb = mix(diffuseColor.rgb, uAlgae*(0.7+an*0.6), alg);` : ''}`)
@@ -214,13 +259,23 @@ ROCK_TEX.wrapS = ROCK_TEX.wrapT = THREE.RepeatWrapping; ROCK_TEX.colorSpace = TH
 const rockMat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), { algae: 0.45, algaeCol: '#41594a', tri: ROCK_TEX, triScale: 0.35 });
 const gold = new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.9, roughness: 0.3, emissive: 0x3a2400 });
 const GLOWS = [], ANIM = [];
+// 碰撞用：人魚不能穿過的東西。rocks = 石頭（每顆當成一個歪的橢球）；solids = 石柱、牆、神殿基座這些用 add() 放的建築
+// custom = 形狀特別的：水晶（球）、神殿圓頂（球）、沉船（膠囊）、城門石環（甜甜圈，中間可以穿過去）
+const OBST = { rocks: [], solids: [], custom: [] }, SOLID_MESHES = [];
+const _ob = new THREE.Vector3(), _oc = new THREE.Vector3();
+const pushFrom = (p, c, lim) => { const d = p.distanceTo(c); if (d < lim && d > 1e-4) p.sub(c).multiplyScalar(lim / d).add(c); };
+const pushSphere = (c, r, minY = -1e9) => p => { if (p.y >= minY) pushFrom(p, c, r + HERO_R); };
+const pushCapsule = (a, b, r) => p => { const ab = _ob.copy(b).sub(a), t = Math.min(1, Math.max(0, _oc.copy(p).sub(a).dot(ab) / ab.lengthSq())); pushFrom(p, _oc.copy(a).addScaledVector(ab, t), r + HERO_R); };
+// 甜甜圈：c 中心、n 環面的法線（單位向量）、R 環的半徑、r 管子粗細
+const pushTorus = (c, n, R, r) => p => { const q = _ob.copy(p).sub(c), al = q.dot(n); q.addScaledVector(n, -al); const rad = q.length(); if (rad < 1e-4) return; pushFrom(p, _oc.copy(c).addScaledVector(q, R / rad), r + HERO_R); };
 
 // ---------- 海床 ----------
 function buildSeabed() {
   const seg = LOW ? 220 : 320;
   const g = new THREE.PlaneGeometry(800, 800, seg, seg); g.rotateX(-Math.PI / 2); g.translate(0, 0, -150);
   const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) p.setY(i, seabed(p.getX(i), p.getZ(i)));
+  // 海溝那一塊由 buildTrench() 的細網格負責（這裡 2.5 公尺一格，岩壁會糊成一片斜坡），這張的頂點往下藏起來
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, seabed(x, z) - 60 * (1 - smooth(TR.OUT + 2.5, TR.OUT + 4.5, trenchD(x, z)))); }
   g.computeVertexNormals();
   const n = g.attributes.normal, col = new Float32Array(p.count * 3), c = new THREE.Color();
   const sand = new THREE.Color('#ffffff'), dark = new THREE.Color('#8f8a78'), rock = new THREE.Color('#6d7268');
@@ -272,6 +327,7 @@ function scatterRocks() {
     const big = rand() < 0.18 && dp > 14, sc = big ? rr(2.5, 6) : rr(0.3, 1.3);
     m.compose(p.set(x, seabed(x, z) - sc * 0.15, z), q.setFromEuler(new THREE.Euler(rr(-0.3, 0.3), rand() * 6.28, rr(-0.3, 0.3))), s.set(sc * rr(0.8, 1.5), sc * rr(0.5, 1), sc * rr(0.8, 1.5)));
     lists[i % 3].push(m.clone());
+    OBST.rocks.push({ m: m.clone(), inv: m.clone().invert(), c: p.clone(), R: Math.max(s.x, s.y, s.z) * 1.5, s: (s.x + s.y + s.z) / 3 });
   }
   lists.forEach((l, i) => { const im = new THREE.InstancedMesh(geos[i], rockMat, l.length); l.forEach((mm, k) => im.setMatrixAt(k, mm)); im.castShadow = im.receiveShadow = true; scene.add(im); });
 }
@@ -313,15 +369,27 @@ async function kelp() {
   g.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({ map: blade, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.55, emissive: 0x1a2a08, emissiveIntensity: 0.6 });
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uTime = U.uTime;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec3 vKW;').replace('#include <begin_vertex>', `#include <begin_vertex>
+    sh.uniforms.uTime = U.uTime; sh.uniforms.uHero = U.uHero; sh.uniforms.uHeroB = U.uHeroB;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec3 uHero; uniform vec3 uHeroB; varying vec3 vKW;').replace('#include <begin_vertex>', `#include <begin_vertex>
       vec3 ip = instanceMatrix[3].xyz; float y = position.y / ${KH.toFixed(1)};
       transformed.x += (sin(uTime*0.6 + ip.x*0.2 + y*2.5)*0.35 + sin(uTime*1.1 + ip.z*0.3 + y*4.0)*0.12) * y * y * 1.3;
       transformed.z += cos(uTime*0.5 + ip.z*0.2 + y*2.0) * 0.25 * y * y * 1.3;
+      // 被人魚撥開：離人魚身體（頭到尾這一段）2.6 公尺內的葉片往外推，根部不動
+      vec3 pw = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+      vec3 hab = uHeroB - uHero; float ht = clamp(dot(pw - uHero, hab) / max(dot(hab, hab), 1e-4), 0., 1.);
+      vec3 hdv = pw - (uHero + hab * ht);
+      float pk = (1. - smoothstep(0.5, 2.6, length(hdv))) * smoothstep(0.0, 0.1, y);
+      vec2 pdir = normalize(hdv.xz + vec2(1e-4));
+      transformed += inverse(mat3(instanceMatrix)) * vec3(pdir.x, 0., pdir.y) * pk * 1.5;
       vKW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vKW;').replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vKW; uniform vec3 uHero;').replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
       float kd = distance(vKW, cameraPosition);
-      if (kd < 4.5 && fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) > smoothstep(1.5, 4.5, kd)) discard;`);
+      float keep = smoothstep(1.5, 4.5, kd);
+      // 鏡頭到人魚這條線上、靠鏡頭這一段的海帶也淡掉（游進海帶叢時才看得到人魚）；人魚身邊的不淡，看得到被撥開
+      vec3 ch = uHero - cameraPosition; float hl = max(length(ch), 0.001); vec3 hd = ch / hl;
+      float tpr = dot(vKW - cameraPosition, hd);
+      if (tpr < hl - 1.2) keep = min(keep, smoothstep(0.9, 2.4, length(vKW - cameraPosition - hd * tpr)));
+      if (keep < 1.0 && fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) > keep) discard;`);
   };
   const im = new THREE.InstancedMesh(g, mat, spots.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), pp = new THREE.Vector3();
@@ -412,7 +480,7 @@ async function corals() {
   // 珊瑚：有 Blender 模型就用模型（分枝珊瑚出現機率加倍），沒有就用程序化的
   const geos = R ? [R.coral_staghorn, R.coral_staghorn, R.coral_brain, R.coral_table, R.coral_tubes].map(o => o.geometry) : coralGeos();
   const sizeK = R ? [1.25, 1.1, 1, 0.9, 1] : geos.map(() => 1);
-  const mat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, emissive: 0x120608 }), { caustic: 0.8 });
+  const mat = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, emissive: 0x120608 }), { caustic: 0.8, part: 0.2, partH: 0.8 });   // 珊瑚比較硬，只稍微讓開
   const lists = geos.map(() => []);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
   for (const [x, z, r, sc, ex, ey, ez] of spots) {
@@ -424,7 +492,7 @@ async function corals() {
   // 海扇：Codex 畫的海扇圖（textures/sea_fan.png，透明背景）；載不到用程序化的分枝
   const fanMat = seaMat(fanImg
     ? new THREE.MeshStandardMaterial({ map: fanImg, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.8, emissive: 0x200810 })
-    : new THREE.MeshStandardMaterial({ alphaMap: seaFanGeo(), alphaTest: 0.4, side: THREE.DoubleSide, color: 0xc2416b, roughness: 0.8 }), { caustic: 0.6, sway: 0.03 });
+    : new THREE.MeshStandardMaterial({ alphaMap: seaFanGeo(), alphaTest: 0.4, side: THREE.DoubleSide, color: 0xc2416b, roughness: 0.8 }), { caustic: 0.6, sway: 0.03, part: 0.6, partH: 0.9 });
   const fanCols = fanImg ? ['#ffffff', '#ffb27a', '#d6a8ff', '#ffe08a'] : ['#c2416b', '#e0703a', '#8e4fd1', '#d9c24a'];
   const fg = new THREE.PlaneGeometry(1.6, 1.6).translate(0, 0.8, 0);
   const fans = new THREE.InstancedMesh(fg, fanMat, fanSpots.length);
@@ -432,7 +500,7 @@ async function corals() {
   scene.add(fans);
   // 海葵：有模型用模型，沒有就一束細觸手
   if (R) {
-    const am = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: 0x401020 }), { caustic: 0.5, sway: 0.6 });
+    const am = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: 0x401020 }), { caustic: 0.5, sway: 0.6, part: 0.35, partH: 0.3 });
     const an = new THREE.InstancedMesh(R.anemone.geometry, am, anSpots.length);
     anSpots.forEach(([x, z, sc, ry], k) => { m.compose(p.set(x, seabed(x, z), z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), s.setScalar(sc * 1.9)); an.setMatrixAt(k, m); });
     scene.add(an);
@@ -441,7 +509,7 @@ async function corals() {
   const tent = [];
   for (let i = 0; i < 40; i++) { const a = rand() * 6.28, r = rr(0, 0.25); tent.push(new THREE.CylinderGeometry(0.012, 0.025, 0.5, 4, 6).translate(Math.cos(a) * r, 0.25, Math.sin(a) * r)); }
   const ag = withColor(mergeGeometries(tent), (c, x, y) => c.set('#ff9fd0').lerp(new THREE.Color('#fff0f8'), smooth(0.2, 0.5, y)));
-  const am = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: 0x401020 }), { caustic: 0.5, sway: 0.25 });
+  const am = seaMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: 0x401020 }), { caustic: 0.5, sway: 0.25, part: 0.25, partH: 0.3 });
   const an = new THREE.InstancedMesh(ag, am, anSpots.length);
   anSpots.forEach(([x, z, sc], k) => { m.compose(p.set(x, seabed(x, z), z), q.identity(), s.setScalar(sc)); an.setMatrixAt(k, m); });
   scene.add(an);
@@ -472,7 +540,7 @@ function runeTex(color) {
     g.lineWidth = 8; g.beginPath(); g.moveTo(0, 70); g.lineTo(0, -60); g.moveTo(-40, -20); g.lineTo(-40, -60); g.moveTo(40, -20); g.lineTo(40, -60); g.moveTo(-40, -20); g.quadraticCurveTo(0, 10, 40, -20); g.stroke();
   });
 }
-function add(g, mat, x, y, z, ry = 0, cast = true) { const m = new THREE.Mesh(g, mat); m.position.set(x, y, z); m.rotation.y = ry; m.castShadow = cast; m.receiveShadow = true; scene.add(m); return m; }
+function add(g, mat, x, y, z, ry = 0, cast = true) { const m = new THREE.Mesh(g, mat); m.position.set(x, y, z); m.rotation.y = ry; m.castShadow = cast; m.receiveShadow = true; scene.add(m); SOLID_MESHES.push(m); return m; }
 const yawOf = t => Math.atan2(t.x, t.z);
 function at(s, fwd, right) { const x = s.p.x + s.t.x * fwd + s.r.x * right, z = s.p.z + s.t.z * fwd + s.r.z * right; return new THREE.Vector3(x, seabed(x, z), z); }
 function crystal(p, color = 0x6ff6ff, scale = 1) {
@@ -481,6 +549,7 @@ function crystal(p, color = 0x6ff6ff, scale = 1) {
   const g = new THREE.Group();
   for (let i = 0; i < 5; i++) { const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.4, 0), mat); c.scale.set(0.5, rr(1.5, 3), 0.5).multiplyScalar(scale); c.position.set(rr(-0.4, 0.4) * scale, c.scale.y * 0.3, rr(-0.4, 0.4) * scale); c.rotation.set(rr(-0.4, 0.4), rand() * 3, rr(-0.4, 0.4)); g.add(c); }
   g.position.copy(p); scene.add(g);
+  OBST.custom.push(pushSphere(p.clone().add(new THREE.Vector3(0, 0.7 * scale, 0)), 0.75 * scale));
   const l = new THREE.PointLight(color, 12 * scale, 14, 1.8); l.position.copy(p).add(new THREE.Vector3(0, 1.2, 0)); scene.add(l);
   return g;
 }
@@ -569,6 +638,178 @@ function fishes() {
   c.y = seabed(c.x, c.z) + 10;   // 魚群在半空中，要往上游才撈得到
   school(c, 60, species[0].g, species[0].m, 3, 0.5, 0.35, 0.45);
   st.school = SCHOOLS[SCHOOLS.length - 1];
+}
+
+// ---------- 礁魚：15 種現成的低面數模型（Quaternius，CC0，models/sea_candidates/quaternius_reef_fish，授權見該夾 LICENSE.txt） ----------
+// [檔名, 體長（公尺）, 一群幾隻]：小丑魚、藍倒吊、蝶魚這些小魚成群；石斑、鸚哥魚、河豚、獅子魚體型大、三兩隻慢慢游
+const REEF_FISH = [
+  ['Clownfish', 0.2, 9], ['BlueTang', 0.26, 8], ['YellowTang', 0.24, 8], ['Butterflyfish', 0.22, 7],
+  ['MoorishIdol', 0.24, 6], ['RoyalGramma', 0.18, 10], ['CardinalFish', 0.18, 12], ['MandarinFish', 0.18, 5], ['ParrotFish', 0.4, 4],
+  ['CoralGrouper', 0.42, 3], ['Lionfish', 0.34, 2],
+];   // 黑色那幾種（斑馬小丑、黑獅子魚）和牛角魚、河豚在水裡只剩一團黑影，不放
+// 把模型轉成魚群用的網格：各部位的顏色寫進頂點色、合併成一塊；轉成「頭朝 +z、背朝上、體長 = 1」（魚群的擺尾著色器是照這個方向寫的）。
+// 模型原本的方向不一定，用形狀判斷：最長的軸是身體、最薄的軸是左右、眼睛那一端是頭
+async function fishModelGeo(name) {
+  const gl = await new GLTFLoader().loadAsync(`models/sea_candidates/quaternius_reef_fish/${name}.glb`);
+  gl.scene.updateMatrixWorld(true);
+  const parts = [], eye = new THREE.Vector3(), v = new THREE.Vector3(); let eyeN = 0;
+  gl.scene.traverse(o => {
+    if (!o.isMesh) return;
+    let g = o.geometry.clone().applyMatrix4(o.matrixWorld);
+    for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k);
+    g = mergeVertices(g, 1e-5).toNonIndexed();   // 先把重疊的頂點合起來，等一下算出來的法線才是平滑的（不然每個面都是一塊一塊的）
+    const isEye = /eye/i.test(o.material.name || ''), c = o.material.color, B = isEye ? 1 : 2.2;   // 原色偏暗，水裡更暗，提亮
+    const p = g.attributes.position, col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) { col.set([Math.min(1, c.r * B), Math.min(1, c.g * B), Math.min(1, c.b * B)], i * 3); if (isEye) { eye.add(v.fromBufferAttribute(p, i)); eyeN++; } }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    parts.push(g);
+  });
+  let geo = mergeVertices(mergeGeometries(parts), 1e-5);   // 顏色不同的頂點不會被合在一起，色塊的邊界還是清楚的
+  const box = () => { geo.computeBoundingBox(); return geo.boundingBox.getSize(new THREE.Vector3()); };
+  const ctr = (geo.computeBoundingBox(), geo.boundingBox.getCenter(new THREE.Vector3()));
+  geo.translate(-ctr.x, -ctr.y, -ctr.z); if (eyeN) eye.divideScalar(eyeN).sub(ctr);
+  const turn = (fn, ax, a) => { geo[fn](a); eye.applyAxisAngle(ax, a); };
+  const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
+  let s = box();
+  if (s.x >= s.y && s.x >= s.z) turn('rotateY', Y, -Math.PI / 2); else if (s.y >= s.x && s.y >= s.z) turn('rotateX', X, Math.PI / 2);   // 身體轉到 z 軸
+  s = box(); if (s.y < s.x) turn('rotateZ', Z, Math.PI / 2);                                                                             // 左右是最薄的那一軸
+  if (eyeN && eye.z < 0) turn('rotateY', Y, Math.PI);                                                                                    // 頭朝 +z
+  if (eyeN && eye.y < 0) turn('rotateZ', Z, Math.PI);                                                                                    // 眼睛在身體上半
+  s = box(); geo.scale(1 / s.z, 1 / s.z, 1 / s.z); geo.computeVertexNormals();
+  return geo;
+}
+// 每種魚放兩群，沿路線散開在兩側；位置用自己的亂數（不動到場景其他東西的配置），模型載到了才出現
+function reefFish() {
+  let sd = 90210; const rnd = () => ((sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296), r2 = (a, b) => a + (b - a) * rnd();
+  const mat = fishMat(0.1, 9);
+  REEF_FISH.forEach(([name, size, n], k) => {
+    const spots = [0, 1].map(j => {
+      const u = ((k * 2 + j) * 0.618 + 0.05) % 0.9 + 0.03, p = curve.getPointAt(u), t = flat.getTangentAt(u), side = rnd() < 0.5 ? -1 : 1, off = r2(3, 11);
+      const x = p.x - t.z * side * off, z = p.z + t.x * side * off, big = n <= 4;
+      return { c: new THREE.Vector3(x, seabed(x, z) + r2(2.6, 7), z), rad: big ? r2(3, 6) : r2(1.6, 3.4), speed: (big ? r2(0.1, 0.16) : r2(0.2, 0.34)) * (rnd() < 0.5 ? -1 : 1) };
+    });
+    fishModelGeo(name).then(geo => {
+      for (const sp of spots) school(sp.c, n, geo, mat, sp.rad, 0, sp.speed, size);
+    }).catch(e => console.warn('礁魚模型載入失敗：' + name, e));
+  });
+}
+
+// 海溝的地形：60 公分一格的細網格（大海床是 2.5 公尺一格），蓋住海溝和周圍一圈；外圈跟沙地同色同貼圖接起來，往裡面漸漸換成岩石
+function buildTrench() {
+  const st = 0.6, HW = 27, A0 = -27, nx = Math.round((TR.len + 28 - A0) / st), ny = Math.round(2 * HW / st), N = (nx + 1) * (ny + 1);
+  const pos = new Float32Array(N * 3), uv = new Float32Array(N * 2), mk = new Float32Array(N), idx = [];
+  for (let i = 0; i <= nx; i++) for (let j = 0; j <= ny; j++) {
+    const k = i * (ny + 1) + j, q = trenchPoint(A0 + i * st, -HW + j * st), y = seabed(q.x, q.z);
+    pos.set([q.x, y + 0.04, q.z], k * 3); mk[k] = TR.m; uv.set([(q.x + 400) / 800, (250 - q.z) / 800], k * 2);   // uv 跟大海床同一套，沙紋才接得起來
+    if (i < nx && j < ny) idx.push(k, k + 1, k + ny + 1, k + 1, k + ny + 2, k + ny + 1);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+  const n = g.attributes.normal, col = new Float32Array(N * 3), tk = new Float32Array(N), c = new THREE.Color(), r = new THREE.Color();
+  const sand = new THREE.Color('#ffffff'), dark = new THREE.Color('#8f8a78'), rock = new THREE.Color('#6d7268'), A = new THREE.Color('#8a949e'), B = new THREE.Color('#39404b'), silt = new THREE.Color('#6f7a80');
+  for (let k = 0; k < N; k++) {
+    const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2], ny_ = n.getY(k), f = fbm(x * 0.05, z * 0.05, 3) * 0.5 + 0.5;
+    c.copy(sand).lerp(dark, smooth(0.45, 0.8, f) * 0.5).lerp(rock, smooth(0.85, 0.6, ny_));                       // 外圈：跟大海床一樣的沙色
+    const band = 0.5 + 0.5 * Math.sin(y * 1.15 + fbm(x * 0.07, z * 0.07, 2) * 5);                                    // 岩層：一層深一層淺
+    r.copy(A).lerp(B, smooth(0.25, 0.75, band)).lerp(silt, smooth(0.8, 1, ny_) * 0.6).multiplyScalar(0.85 + 0.3 * fbm(x * 0.6, z * 0.6, 2));   // 平的地方（溝底、岩階上面）積了泥
+    tk[k] = smooth(0.02, 0.2, mk[k]); c.lerp(r, tk[k]); col.set([c.r, c.g, c.b], k * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.setAttribute('triK', new THREE.BufferAttribute(tk, 1));
+  const m = new THREE.Mesh(g, seaMat(new THREE.MeshStandardMaterial({ map: SAND, vertexColors: true, bumpMap: RIPPLE, bumpScale: 1.2, roughness: 1 }), { caustic: 1.1, tri: ROCK_TEX, triScale: 0.2, triMask: true }));
+  m.receiveShadow = true; scene.add(m);
+}
+
+// ---------- 海溝裡的東西：石頭、發光的管蟲、浮游生物、水母、水晶 ----------
+function trench() {
+  let sd = 424242; const rnd = () => ((sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296), r2 = (a, b) => a + (b - a) * rnd();
+  const COLS = [0x6ff6ff, 0x7dffb0, 0x9d7bff, 0xff8ad8, 0x8ec5ff].map(c => new THREE.Color(c));
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), col = new THREE.Color(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const gray = (g, f) => { const p = g.attributes.position, a = new Float32Array(p.count * 3); for (let i = 0; i < p.count; i++) { const k = f(p.getY(i)); a.set([k, k, k], i * 3); } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g; };
+  // 石頭：溝底和岩階上散著崩下來的石塊（會擋人）
+  { const geos = [makeRock(31), makeRock(47)], lists = [[], []];
+    for (let i = 0; i < 90; i++) {
+      const p = trenchPoint(r2(10, TR.len + 6), r2(-11, 11)), big = rnd() < 0.15, s = big ? r2(1.8, 3.2) : r2(0.35, 1.2);
+      p.y = seabed(p.x, p.z) - s * 0.2;
+      m4.compose(p, q.setFromEuler(e.set(r2(-0.4, 0.4), r2(0, 6.28), r2(-0.4, 0.4))), sc.set(s * r2(0.8, 1.4), s * r2(0.55, 1), s * r2(0.8, 1.4)));
+      lists[i % 2].push(m4.clone());
+      OBST.rocks.push({ m: m4.clone(), inv: m4.clone().invert(), c: p.clone(), R: Math.max(sc.x, sc.y, sc.z) * 1.5, s: (sc.x + sc.y + sc.z) / 3 });
+    }
+    lists.forEach((l, i) => { const im = new THREE.InstancedMesh(geos[i], rockMat, l.length); l.forEach((mm, k) => im.setMatrixAt(k, mm)); im.receiveShadow = true; im.frustumCulled = false; scene.add(im); });
+  }
+  // 發光管蟲：一叢 6 根彎彎的管子，管身是暗的，越往上越亮，頂端一朵發光的羽冠；長在溝底、岩階和石頭邊
+  { const parts = [];
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * 6.28 + r2(-0.4, 0.4), h = r2(0.55, 1.5), lean = r2(0.08, 0.3), bx = Math.cos(a), bz = Math.sin(a), r0 = r2(0.035, 0.055);
+      const tip = V(bx * (0.1 + lean * h), h, bz * (0.1 + lean * h));
+      parts.push(gray(taperedTube([V(bx * 0.1, 0, bz * 0.1), V(bx * (0.1 + lean * h * 0.25), h * 0.5, bz * (0.1 + lean * h * 0.25)), tip], r0, r0 * 0.75, 6, 6), y => 0.04 + 0.5 * Math.pow(Math.min(1, y / h), 3)));
+      const plume = new THREE.SphereGeometry(r0 * 2.3, 9, 7); plume.scale(1, 1.5, 1); plume.translate(tip.x, tip.y + r0 * 1.6, tip.z);
+      parts.push(gray(plume, () => 1.25));
+    }
+    const N = 130, im = new THREE.InstancedMesh(mergeGeometries(parts), new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), N);
+    for (let i = 0; i < N; i++) {
+      const p = trenchPoint(r2(14, TR.len + 4), r2(-12, 12)); p.y = seabed(p.x, p.z) - 0.08;
+      const s = r2(0.6, 1.5);
+      m4.compose(p, q.setFromEuler(e.set(r2(-0.2, 0.2), r2(0, 6.28), r2(-0.2, 0.2))), sc.set(s, s * r2(0.8, 1.3), s)); im.setMatrixAt(i, m4);
+      im.setColorAt(i, col.copy(COLS[Math.floor(rnd() * COLS.length)]).multiplyScalar(r2(0.75, 1.2)));
+    }
+    im.frustumCulled = false; scene.add(im);
+  }
+  // 浮游生物的光點
+  const M = 900, pp = new Float32Array(M * 3);
+  for (let i = 0; i < M; i++) { const al = r2(8, TR.len + 6), p = trenchPoint(al, r2(-10, 10)), f = seabed(p.x, p.z); pp.set([p.x, f + r2(0.5, 16), p.z], i * 3); }
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pp, 3));
+  const pts = new THREE.Points(pg, new THREE.PointsMaterial({ size: 0.13, color: 0x8ffff0, map: canvasTex(64, (g, n) => { const gr = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2); gr.addColorStop(0, '#fff'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, n, n); }), transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }));
+  pts.frustumCulled = false; scene.add(pts);
+  ANIM.push(t => { pts.position.y = Math.sin(t * 0.25) * 0.6; pts.material.opacity = 0.65 + 0.25 * Math.sin(t * 1.3); });
+  // 水母：傘是車出來的曲面（邊緣往內收），裡面一顆比較亮的核，4 條粗的口腕＋10 條細長的波浪觸手
+  { const bell = new THREE.LatheGeometry([[0.001, 0.44], [0.16, 0.42], [0.31, 0.34], [0.43, 0.2], [0.5, 0.03], [0.49, -0.05], [0.43, -0.07], [0.36, -0.02]].map(([x, y]) => new THREE.Vector2(x, y)), 40);
+    const core = new THREE.SphereGeometry(0.2, 14, 10); core.scale(1, 0.6, 1); core.translate(0, 0.2, 0);
+    const parts = [gray(bell, y => 0.55 + 0.5 * smooth(0.1, -0.07, y)), gray(core, () => 1.3)];   // 傘緣比較亮
+    for (let i = 0; i < 4; i++) { const a = i / 4 * 6.28 + 0.4, x = Math.cos(a) * 0.1, z = Math.sin(a) * 0.1; parts.push(gray(taperedTube([V(x, 0.1, z), V(x * 1.6, -0.3, z * 1.6), V(x * 0.8, -0.7, z * 0.8), V(x * 1.4, -1.1, z * 1.4)], 0.05, 0.012, 5, 8), y => 0.9 + y * 0.4)); }
+    for (let i = 0; i < 10; i++) { const a = i / 10 * 6.28, x = Math.cos(a) * 0.4, z = Math.sin(a) * 0.4, L = 1.8 + (i % 3) * 0.5, ps = []; for (let k = 0; k <= 6; k++) { const w = Math.sin(k * 1.3 + i) * 0.07; ps.push(V(x + Math.cos(a + 1.57) * w, -0.03 - k / 6 * L, z + Math.sin(a + 1.57) * w)); } parts.push(gray(taperedTube(ps, 0.012, 0.004, 4, 12), y => 0.75 + y * 0.25)); }
+    const jg = mergeGeometries(parts);
+    for (let i = 0; i < 12; i++) {
+      const al = lerp(18, TR.len - 4, (i + rnd() * 0.6) / 12), p = trenchPoint(al, r2(-6, 6)), c = COLS[i % COLS.length];
+      const j = new THREE.Mesh(jg, new THREE.MeshBasicMaterial({ color: c, vertexColors: true, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false }));
+      const y0 = seabed(p.x, p.z) + r2(3.5, 11), s = r2(0.7, 1.5), ph = r2(0, 6.28);
+      j.position.set(p.x, y0, p.z); j.rotation.set(r2(-0.2, 0.2), r2(0, 6.28), r2(-0.2, 0.2)); scene.add(j);
+      ANIM.push(t => { const k = Math.sin(t * 1.4 + ph); j.position.y = y0 + Math.sin(t * 0.3 + ph) * 1.2; j.scale.set(s * (1 + 0.12 * k), s * (1 - 0.15 * k), s * (1 + 0.12 * k)); });
+    }
+  }
+  // 岩石造景（Blender 做的：models/trench/make_trench.py → trench.glb）：橫跨海溝的岩拱、溝底的石筍和玄武岩柱、從岩壁伸出來的岩棚。
+  // 地形本身是「每個位置一個高度」，做不出懸空和內凹的形狀，這些靠模型補。位置先算好（碰撞馬上生效），模型載到了才出現
+  { const perp = V(-TR.dir.z, 0, TR.dir.x), up = V(0, 1, 0), put = [];
+    const mat = seaMat(new THREE.MeshStandardMaterial({ color: 0x8a949e, roughness: 0.95 }), { caustic: 0.4, tri: ROCK_TEX, triScale: 0.2 });
+    for (const al of [50, 90]) {      // 岩拱：兩隻腳插進兩邊岩壁，中間的洞寬約 18 公尺、高約 7 公尺，游得過去
+      const c = trenchPoint(al); c.y = seabed(c.x, c.z) - 1;
+      put.push(['Arch', c, Math.atan2(-perp.z, perp.x) + r2(-0.15, 0.15), V(13, 11, 9)]);
+      OBST.custom.push(pushTorus(c.clone(), TR.dir.clone(), 11.3, 2.8));
+    }
+    for (let i = 0; i < 14; i++) {    // 石筍
+      const p = trenchPoint(r2(16, TR.len + 4), r2(-8, 8)), h = r2(4, 10), w = h * r2(0.8, 1.3); p.y = seabed(p.x, p.z) - 0.4;
+      put.push(['Spire', p, r2(0, 6.28), V(w, h, w)]);
+      OBST.custom.push(pushCapsule(p.clone(), p.clone().addScaledVector(up, h * 0.75), w * 0.14));
+    }
+    for (let i = 0; i < 9; i++) {     // 玄武岩柱：靠著岩壁腳
+      const sgn = rnd() < 0.5 ? -1 : 1, p = trenchPoint(r2(20, TR.len + 2), sgn * r2(5.5, 8.5)), w = r2(4, 7), h = r2(5, 10); p.y = seabed(p.x, p.z) - 0.6;
+      put.push(['Columns', p, r2(0, 6.28), V(w, h, w)]);
+      OBST.custom.push(pushCapsule(p.clone(), p.clone().addScaledVector(up, h * 0.6), w * 0.33));
+    }
+    for (let i = 0; i < 14; i++) {    // 岩棚：沿著岩壁往外找，找到比溝底高出一段的地方，從那裡朝海溝中間伸出去
+      const al = r2(22, TR.len), sgn = rnd() < 0.5 ? -1 : 1, want = r2(6, 22), f0 = seabed(...trenchPoint(al).toArray().filter((_, k) => k !== 1));
+      let p = null; for (let sd2 = 5; sd2 < 17; sd2 += 0.5) { const t = trenchPoint(al, sgn * sd2), y = seabed(t.x, t.z); if (y > f0 + want) { t.y = y - 0.5; p = t; break; } }
+      if (!p) continue;
+      const c = perp.clone().multiplyScalar(-sgn), L = r2(5, 9), W = r2(6, 10), T = r2(4, 7);
+      put.push(['Overhang', p, Math.atan2(-c.x, -c.z) + r2(-0.3, 0.3), V(W, T, L)]);
+      OBST.custom.push(pushCapsule(p.clone().addScaledVector(up, -T * 0.12), p.clone().addScaledVector(c, L * 0.75).addScaledVector(up, -T * 0.08), T * 0.2));
+    }
+    new GLTFLoader().loadAsync('models/trench/trench.glb').then(gl => {
+      const G = {}; gl.scene.traverse(o => { if (o.isMesh) G[o.name] = o.geometry; });
+      for (const [name, p, ry, s] of put) { if (!G[name]) continue; const m = new THREE.Mesh(G[name], mat); m.position.copy(p); m.rotation.y = ry; m.scale.copy(s); m.receiveShadow = true; scene.add(m); }
+    }).catch(err => console.warn('海溝岩石模型載入失敗', err));
+  }
+  // 水晶：中段兩叢照路，最裡面一大叢是終點
+  for (const [al, side, c, s] of [[38, -5, 0x6ff6ff, 1.2], [72, 5, 0x7dffb0, 1.3], [TR.len - 2, 0, 0xb18cff, 2.6]]) { const p = trenchPoint(al, side); p.y = seabed(p.x, p.z); crystal(p, c, s); if (al > 100) TR.end = p.clone(); }
 }
 
 // ---------- 鯊魚（暫代） ----------
@@ -670,6 +911,8 @@ function stationShark(s) {
   for (let i = 0; i < 14; i++) { const rib = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.12, 6, 20, Math.PI), new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 1 })); rib.position.z = i * 0.7; rib.rotation.z = Math.PI; rib.castShadow = true; hull.add(rib); }
   const keel = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 10), new THREE.MeshStandardMaterial({ color: 0x3a2e22 })); keel.position.set(0, -2.2, 4.5); hull.add(keel);
   const hp = at(s, 12, 12); hull.position.set(hp.x, hp.y + 1.6, hp.z); hull.rotation.set(0.15, yawOf(s.t) + 0.9, 0.5); scene.add(hull);
+  hull.updateMatrixWorld(true);
+  OBST.custom.push(pushCapsule(new THREE.Vector3(0, -0.9, 0.3).applyMatrix4(hull.matrixWorld), new THREE.Vector3(0, -0.9, 8.8).applyMatrix4(hull.matrixWorld), 1.9));   // 沉船船身
 }
 function stationCurrent(s) {
   // 亂流：峽谷中間一條高速流動的粒子帶
@@ -698,6 +941,7 @@ function stationTemple(s) {
   for (let k = 0; k < 12; k++) { const a = k / 12 * 6.28; const p = new THREE.Vector3(c.x + Math.cos(a) * 9.5, 0, c.z + Math.sin(a) * 9.5); add(pillarGeo(k % 4 === 0 ? rr(2, 4) : 8, 0.55, k % 4 === 0), marble, p.x, c.y + 0.4, p.z, a); }
   // 破掉的圓頂
   const dome = new THREE.Mesh(new THREE.SphereGeometry(8.5, 40, 16, 0, Math.PI * 1.4, 0, Math.PI / 2), marble); dome.position.set(c.x, c.y + 8.4, c.z); dome.rotation.y = ry + 1; dome.castShadow = true; scene.add(dome);
+  OBST.custom.push(pushSphere(new THREE.Vector3(c.x, c.y + 8.4, c.z), 8.5, c.y + 8.1));   // 圓頂：上半球
   const ring = new THREE.Mesh(new THREE.TorusGeometry(8.8, 0.35, 8, 60), gold); ring.rotation.x = Math.PI / 2; ring.position.set(c.x, c.y + 8.4, c.z); scene.add(ring);
   // 中央手持三叉戟的雕像（簡化）
   const statue = new THREE.Group();
@@ -721,6 +965,7 @@ function stationGate(s) {
   // 巨大石環＋金色鑲邊
   const blocks = []; for (let k = 0; k < 30; k++) { const a = k / 30 * Math.PI * 2; blocks.push(new THREE.BoxGeometry(1.7, 1.5, 2).translate(0, 7.5, 0).rotateZ(a)); }
   const ring = new THREE.Mesh(mergeGeometries(blocks), marble); ring.position.y = 9; ring.castShadow = true; g.add(ring);
+  OBST.custom.push(pushTorus(c.clone().add(new THREE.Vector3(0, 9, 0)), new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry)), 7.5, 1.1));   // 城門石環：撞石頭會擋，從中間穿過去可以
   const rim = new THREE.Mesh(new THREE.TorusGeometry(6.6, 0.18, 8, 120), gold); rim.position.y = 9; g.add(rim);
   const base = new THREE.Mesh(blockWall(8, 3, 1.4, 0.8, 3, 0), marble); base.castShadow = true; g.add(base);
   const pmat = new THREE.MeshBasicMaterial({ map: runeTex('#8ff5ff'), transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
@@ -874,7 +1119,6 @@ function mermaid() {
   tailMesh.castShadow = true;
   hero.add(tailMesh);
   mer.tailMesh = tailMesh;
-  loadTail();
   // 上半身：胸、頭、頭髮、手臂（往前伸，像在游）
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.32, 6, 16), skin); torso.rotation.x = Math.PI / 2; torso.position.z = 0.3; torso.scale.set(1.15, 1, 0.8); hero.add(torso);
   const top = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.1, 6, 14), new THREE.MeshStandardMaterial({ color: 0xd8a441, metalness: 0.7, roughness: 0.35 })); top.rotation.x = Math.PI / 2; top.position.set(0, -0.04, 0.42); top.scale.set(1.25, 0.9, 0.55); hero.add(top);
@@ -887,7 +1131,9 @@ function mermaid() {
   mer.old = [torso, top, head, cap, ...mer.hair.map(h => h.pivot), ...mer.arms.map(a => a.pv)];
   hero.traverse(o => { if (o.isMesh) o.castShadow = true; });
   hero.scale.setScalar(1.6);
-  loadBody(skin);
+  // 模型（身體 9 MB、尾巴）載完才顯示人魚，不然一開始會先看到程序化的暫代人魚；載入失敗才用暫代的
+  hero.visible = false;
+  mer.loaded = Promise.allSettled([loadTail(), loadBody(skin)]).then(() => { hero.visible = true; });
 }
 
 // ---------- 人魚上半身：Blender 蒙皮模型（models/mermaid_tail/body.glb，由 make_body.py 產生） ----------
@@ -1375,11 +1621,20 @@ coachRenderer.toneMapping = THREE.ACESFilmicToneMapping;
 const ring = createRing({ sim: Q.has('simring') ? (Q.get('simring') || 'press') : false, replay: Q.get('replay') });
 let reps = [];                    // 這站每一下 { kg, peak, pulled, side }
 const drive = { p: 0, done: 0, phase: 'rest' };
+// 把這一下存進 紀錄/每次結果_*.csv（任務中的和自由游的都存；模擬環、重播不存）
+function postTrial(type, r, n) {
+  if (ring.sim || ring.replay) return;
+  fetch('/trial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+    id: Date.now(), time: new Date().toISOString(), who: 'sea', type,
+    base: Math.round(ring.base), peak: Math.round(ring.base + r.peak), delta: Math.round(r.peak), kg: r.kg.toFixed(2), n }) }).catch(() => {});
+}
+const sideSfx = side => side ? (side > 0 ? '_L' : '_R') : '';
 ring.onRep = r => {
   if (mode === 'free') {                         // 自由游：跟著教練做的每一下 = 往前衝，也記進運動紀錄
     thrust(r.peak);
     const m = MOVES[SWIM_MOVES[swimMove]], side = m.sided ? (freeReps.length % 2 ? -1 : 1) : 0;
     freeReps.push({ ...r, side }); drawReps();
+    postTrial('free_' + SWIM_MOVES[swimMove] + sideSfx(side), r, freeReps.length);
     if (freeReps.length >= m.reps) { recordFree(); hint(`完成一組「${m.name}」！`, 1.6); }
     return;
   }
@@ -1389,13 +1644,18 @@ ring.onRep = r => {
   const side = m.sided ? (reps.length % 2 ? -1 : 1) : 0;
   reps.push({ ...r, side });
   drawReps();
-  if (!ring.sim && !ring.replay) fetch('/trial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-    id: Date.now(), time: new Date().toISOString(), who: 'sea', type: s.move + (side ? (side > 0 ? '_L' : '_R') : ''),
-    base: Math.round(ring.base), peak: Math.round(ring.base + r.peak), delta: Math.round(r.peak), kg: r.kg.toFixed(2), n: reps.length }) }).catch(() => {});
+  postTrial(s.move + sideSfx(side), r, reps.length);
 };
 const steer = createSteer();
 ring.onImu = steer.feed;
-ring.onButton = () => { if (mode === 'free') nextSwimMove(); else if (mode === 'task' && doneT < 0) { endTask(); nextSwimMove(); } };   // 按手把任一鍵：換下一個往前游的動作（任務中按 = 先離開再換）
+// 手把按鍵：任務中按 X（或 B）隨時離開；自由游時靠近任務點按 A 才開始任務，Y／R／ZR 換下一個往前游的動作
+ring.onButton = b => {
+  if (mode === 'task') { if (b === 'X' || b === 'B') endTask(); return; }
+  if (mode !== 'free') return;
+  if (b === 'A' && offer) { startTask(STATIONS.indexOf(offer)); return; }
+  if (b === '+') { steer.center(); toast('方向盤正中設好了'); return; }
+  if (b === 'Y' || b === 'R' || b === 'ZR') nextSwimMove();
+};
 // 手把沒訊號／斷線：出力已在 ringinput 歸 0，這裡更新按鈕並告訴玩家
 ring.onLost = why => { ringUI(); toast(why === 'disconnect' ? '健身環斷線了<br>按右上「連接健身環」重新連線' : '健身環沒有訊號<br>手把可能沒電或離太遠'); };
 const ringBtn = document.getElementById('ringBtn'), calBtn = document.getElementById('calBtn'), fstate = document.getElementById('fstate');
@@ -1443,6 +1703,9 @@ function drawRadar(pos, yaw) {
   // 海谷
   mctx.strokeStyle = 'rgba(127,232,240,0.13)'; mctx.lineWidth = 44 * sc; mctx.lineJoin = mctx.lineCap = 'round';
   mctx.beginPath(); PS.forEach((p, i) => mctx[i ? 'lineTo' : 'moveTo']((p.x - pos.x) * sc, (p.z - pos.z) * sc)); mctx.stroke();
+  // 海溝
+  mctx.strokeStyle = TR.found ? 'rgba(127,232,240,0.2)' : 'rgba(177,140,255,0.3)'; mctx.lineWidth = 20 * sc;
+  mctx.beginPath(); for (let al = -6; al <= TR.len; al += 6) { const q = trenchPoint(al); mctx[al > -6 ? 'lineTo' : 'moveTo']((q.x - pos.x) * sc, (q.z - pos.z) * sc); } mctx.stroke();
   // 最近任務的虛線
   const nt = nearestTask();
   if (nt) { mctx.strokeStyle = 'rgba(255,210,122,0.8)'; mctx.lineWidth = 3; mctx.setLineDash([8, 7]); mctx.beginPath(); mctx.moveTo(0, 0); mctx.lineTo((nt.tp.x - pos.x) * sc, (nt.tp.z - pos.z) * sc); mctx.stroke(); mctx.setLineDash([]); }
@@ -1488,6 +1751,7 @@ function hint(html, flash = 0) {
 }
 // 做完一下的遊戲回饋（魚群：每拉一下撈到一隻小魚）
 function onRepDone(s) {
+  sfx.rep();
   if (s.kind === 'fish' && s.school) {
     const f = s.school.fish.find(f => !f.caught); if (f) f.caught = ++game.fish;
     hint(`撈到第 <b>${game.fish}</b> 隻小魚！`, 1.6);
@@ -1505,18 +1769,44 @@ function nearestTask(skipCool = false) {
 // ---------- 自由游 ----------
 const swim = { pos: new THREE.Vector3(), yaw: 0, speed: 0, vy: 0, turn: 0, climb: 0, fwd: new THREE.Vector3(0, 0, 1) };
 const keys = {};
+// 音效（seasound.js，現場合成）：瀏覽器要使用者按過鍵或點過畫面才准出聲，第一次按鍵／點擊時啟動；M 鍵開關
+const sfx = createSeaSound(); window.__sfx = sfx;
+addEventListener('keydown', () => sfx.start()); addEventListener('pointerdown', () => sfx.start());
 let steerHold = 0;   // 出力中暫停轉向的倒數（秒）
-addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault(); });
+let taskRing = false;   // 這個任務開始時有沒有接環（有的話，中途斷線也不能變成自動數，要等重新連上）
+let offer = null;    // 靠近了、但還沒開始的任務（按 A／Enter 才開始，不會自己跳進去）
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space' || e.code === 'Enter' || e.code.startsWith('Arrow')) e.preventDefault(); });
+// 按鈕用滑鼠點完就放掉焦點：不然之後按 Enter／空白鍵會再按一次那顆按鈕（例如開任務時跳出結算）
+addEventListener('click', e => { if (e.target instanceof HTMLButtonElement) e.target.blur(); });
 addEventListener('keyup', e => { keys[e.code] = false; });
 const TASK_R = 6, MAX_D = 24;
 // 施力決定速度：用力時速度跟著出力即時上升（出力越大游越快），放開那一下再依這下的最大出力加一段衝刺
 // 速度直接跟著現在的 kg 走：每 1 kg ≈ 0.9 m/s，出力一變速度馬上變；放開後只滑一小段就停
-const KG_SPEED = 0.9, MAX_SPEED = 10;
+// 速度曲線：出力越大越快，而且越往上差越多（3 kg ≈ 1 m/s、6 kg ≈ 2.6、10 kg ≈ 5.3、14 kg ≈ 8.4、18 kg 以上 12）。
+// 原本是每 1 kg 加 0.9 m/s、11 kg 就到頂，一般人壓一下就 8~12 kg，等於每下都差不多快，感覺不出用力有差
+const KG_SPEED = 0.9, MAX_SPEED = 12, KG_FULL = 18;
+const speedOf = kg => MAX_SPEED * Math.pow(Math.min(1, Math.max(0, kg) / KG_FULL), 1.4);
 function thrust(peak = 0) {
-  if (!ring.connected) swim.speed = Math.max(swim.speed, 4.5);
-  hint(ring.connected ? `這下 <b>${kgOf(peak).toFixed(1)} kg</b>` : '往前游！', 0.9);
+  sfx.stroke(kgOf(peak) / 12);   // 划水聲：這下越用力越大聲
+  if (mode === 'free') swim.speed = Math.max(swim.speed, speedOf(kgOf(peak)) * 0.85);   // 放開那一下：照這下最大的出力再滑一段，越用力滑越遠
+  hint(`這下 <b>${kgOf(peak).toFixed(1)} kg</b>　衝到 <b>${speedOf(kgOf(peak)).toFixed(1)} m/s</b>`, 0.9);   // 只有健身環做完一下才會呼叫
 }
-// 自由游時右下教練帶的強化動作（每做一下往前衝）；按手把任一鍵或 Tab 換下一個
+// 自由游時右下教練帶的強化動作（每做一下往前衝）；按手把 Y／R／ZR 或 Tab 換下一個
+// 出力中沒辦法用環轉向（做動作時環本來就會歪），直直游會離開路線游進海帶叢。
+// 所以出力時自動微調方向：離任務還遠就沿著海谷的路線走，快到了（14 公尺內）直接對準任務點；?noassist 關掉
+const ASSIST = !Q.has('noassist');
+let assist = false;
+function routeAim() {
+  const nt = nearestTask(); if (!nt) return null;
+  const p = swim.pos, dh = Math.hypot(nt.tp.x - p.x, nt.tp.z - p.z);
+  if (dh < 3 && Math.abs(nt.tp.y - p.y) < 1) return null;   // 已經到了
+  let ci = 0, bd = 1e9;
+  for (let i = 0; i < PS.length; i++) { const d = (PS[i].x - p.x) ** 2 + (PS[i].z - p.z) ** 2; if (d < bd) { bd = d; ci = i; } }
+  const near = dh < 14 || Math.abs(nt.pi - ci) < 20;
+  // 快到了（水平 25 公尺內）順便調高度：任務點在半空（魚群、鯊魚、神殿、城門）時，出力中也游得上去
+  const dy = dh < 25 ? nt.tp.y - p.y : 0;
+  return { p: near ? nt.tp : PS[Math.max(0, Math.min(PS.length - 1, ci + Math.sign(nt.pi - ci) * 18))], dy };   // 遠的時候：路線上往任務方向約 12 公尺的點
+}
 const SWIM_MOVES = ['worm', 'pulldown', 'press', 'rotator', 'trap'];
 let swimMove = 0, freeReps = [];
 function setSwimMove(i) { swimMove = i; freeReps = []; drawReps(); coach.setMove(MOVES[SWIM_MOVES[i]]); coach.setActive(true); }
@@ -1528,23 +1818,44 @@ function recordFree() {
   e.sets++; e.reps += freeReps.length; e.kg.push(...freeReps); LOG.set(key, e);
   freeReps = []; drawReps();
 }
+// 轉向診斷（暫時）：連著真環時每 0.2 秒記一筆手把重力方向、環出力、轉向結果，每 2 秒送進 紀錄/診斷.log
+let diagT = 0, diagBuf = [];
+function steerDiag(dt) {
+  if (!Q.has('debug') || !ring.connected || ring.sim || ring.replay) return;   // 只有網址加 ?debug 才記，不然 診斷.log 會一直長大
+  diagT += dt; if (diagT < 0.2) return; diagT = 0;
+  const r = steer.raw || [0, 0, 0];
+  diagBuf.push([Date.now(), steer.has ? 1 : 0, ...r.map(v => +v.toFixed(3)), Math.round(ring.delta || 0), ring.phase, steer.which, +(steer.turn || 0).toFixed(2), +steerHold.toFixed(2), steer.cal ? 1 : 0, Math.round(steer.off || 0)]);
+  if (diagBuf.length >= 10) { fetch('/diag', { method: 'POST', body: JSON.stringify({ steer: diagBuf }) }).catch(() => {}); diagBuf = []; }
+}
 function freeSwim(dt) {
   steer.update();
   // 出力中（和放開後 0.8 秒）不轉向：做單手下壓、闊背這類動作時環本來就會歪，不能當成轉彎
   steerHold = ring.connected && (ring.kg > 0.5 || ring.phase === 'effort') ? 0.8 : Math.max(0, steerHold - dt);
   if (steerHold > 0) { steer.turn = 0; steer.climb = 0; }
+  steerDiag(dt);
   const k = c => keys[c] ? 1 : 0, clamp1 = v => Math.max(-1, Math.min(1, v));
   swim.turn = clamp1(k('ArrowRight') + k('KeyD') - k('ArrowLeft') - k('KeyA') + steer.turn);
   swim.climb = clamp1(k('Space') + k('KeyR') - k('ShiftLeft') - k('ShiftRight') - k('KeyC') + steer.climb);
   // 沒在控制方向時，自動慢慢轉向最近的任務（不會一直直游撞牆）
-  const nt0 = nearestTask(true);   // 剛離開的任務先跳過，不會繞著它打轉
+  // 自動導航（沒在轉向時自己轉向最近的任務）預設關掉：任務改成按 A 才開始後，停在任務點旁邊不做會一直繞著它轉圈；?autopilot 才開
+  const nt0 = Q.has('autopilot') ? nearestTask(true) : null;
   if (nt0 && Math.abs(swim.turn) < 0.05 && Math.abs(swim.climb) < 0.05 && swim.speed > 0.3) {
     const want = Math.atan2(nt0.tp.x - swim.pos.x, nt0.tp.z - swim.pos.z), da = Math.atan2(Math.sin(want - swim.yaw), Math.cos(want - swim.yaw));
     swim.turn = clamp1(-da * 1.5) * 0.7;
     swim.climb = clamp1((nt0.tp.y - swim.pos.y) / 6) * 0.6;
   }
+  assist = false;
+  const inTrench = trenchD(swim.pos.x, swim.pos.z) < TR.W + 2 && TR.al > 6;   // 在海溝裡：不要自動轉回路線，不然進不去
+  if (ASSIST && ring.connected && steerHold > 0 && !offer && !inTrench && Math.abs(swim.turn) < 0.05) {
+    const a = routeAim();
+    if (a) {
+      const want = Math.atan2(a.p.x - swim.pos.x, a.p.z - swim.pos.z), da = Math.atan2(Math.sin(want - swim.yaw), Math.cos(want - swim.yaw));
+      swim.turn = clamp1(-da * 1.5) * 0.6; assist = true;
+      if (Math.abs(swim.climb) < 0.05 && Math.abs(a.dy) > 1) swim.climb = clamp1(a.dy / 4) * 0.8;
+    }
+  }
   const kgNow = ring.connected ? ring.kg || 0 : 0;
-  let target = Math.min(MAX_SPEED, kgNow * KG_SPEED);
+  let target = speedOf(kgNow);
   if (k('ArrowUp') || k('KeyW')) target = Math.max(target, 3.2);
   if (target > swim.speed) swim.speed = lerp(swim.speed, target, 1 - Math.exp(-dt * 8));          // 加力：馬上加速
   else if (target > 0.3) swim.speed = lerp(swim.speed, target, 1 - Math.exp(-dt * 4));           // 還在出力但變小：跟著減速
@@ -1557,7 +1868,8 @@ function freeSwim(dt) {
   swim.pos.y += swim.vy * dt * (fast ? 2 : 1);
   bound();
   swim.real = lerp(swim.real || 0, dt > 0 ? swim.pos.distanceTo(before) / dt : 0, 1 - Math.exp(-dt * 6));   // 畫面上顯示實際移動的速度
-  // 靠近任務點 → 開始任務（城門要其他 7 個都做完）
+  // 靠近任務點 → 提示按 A 開始（城門要其他 7 個都做完）
+  let near = null;
   for (const s of STATIONS) {
     if (s.solved) continue;
     if (Q.has('notask')) { if (swim.pos.distanceTo(s.tp) < TASK_R + 4) s.passed = true; continue; }
@@ -1565,33 +1877,68 @@ function freeSwim(dt) {
     if (s.cool) { if (d > r + 4) s.cool = false; continue; }
     if (d < r) {
       if (s.kind === 'gate' && gateLocked()) { s.cool = true; hint(`城門還打不開：還差 <b>${STATIONS.length - 1 - solvedN()}</b> 個任務`, 3); continue; }
-      startTask(STATIONS.indexOf(s)); return;
+      near = s; break;
     }
   }
+  offer = near;
   const nt = nearestTask();
-  if (nt) {
+  if (offer) hint(`<b>${offer.name}</b>　按手把 <b>A</b>（或 Enter）開始任務<span class="skip">不想做就直接游走</span>`);
+  else if (nt) {
     const dh = Math.hypot(nt.tp.x - swim.pos.x, nt.tp.z - swim.pos.z), dy = nt.tp.y - swim.pos.y;
     hint(`最近的任務：<b>${nt.name}</b>　${Math.round(dh)} 公尺${dy > 3 ? `・往上 ${Math.round(dy)} 公尺` : dy < -3 ? `・往下 ${Math.round(-dy)} 公尺` : ''}`);
   }
 }
+// 人魚撞到石頭、石柱、牆會被擋住（沿著表面滑過去），不會穿過去。海帶、珊瑚是軟的，可以穿過
+const HERO_R = 0.55, _cl = new THREE.Vector3(), _cq = new THREE.Vector3();
+function collide(p) {
+  for (const o of OBST.rocks) {
+    if (p.distanceToSquared(o.c) > (o.R + HERO_R) ** 2) continue;
+    _cl.copy(p).applyMatrix4(o.inv);                       // 換到石頭自己的座標：石頭大約是半徑 1.1 的球
+    const len = _cl.length(), lim = 1.1 + HERO_R / o.s;
+    if (len < lim && len > 1e-4) p.copy(_cl.multiplyScalar(lim / len)).applyMatrix4(o.m);
+  }
+  for (const f of OBST.custom) f(p);
+  for (const o of OBST.solids) {
+    const b = o.b;
+    if (p.y > b.max.y + HERO_R || p.y < b.min.y - HERO_R) continue;
+    const up = b.max.y + HERO_R - p.y;                      // 從上面越過去要再升多少
+    if (o.round) {
+      const dx = p.x - o.c.x, dz = p.z - o.c.z, d = Math.hypot(dx, dz), pen = o.r + HERO_R - d;
+      if (pen <= 0) continue;
+      if (up < pen) p.y += up; else if (d > 1e-4) { p.x += dx / d * pen; p.z += dz / d * pen; } else p.x += pen;
+    } else {
+      _cq.copy(p).clamp(b.min, b.max);
+      const d = _cq.distanceTo(p);
+      if (d > 1e-4) { if (d < HERO_R) p.addScaledVector(_cl.copy(p).sub(_cq), (HERO_R - d) / d); continue; }
+      // 已經在盒子裡面：往最近的一面推出去
+      const ex = [p.x - b.min.x, b.max.x - p.x, p.z - b.min.z, b.max.z - p.z], k = ex.indexOf(Math.min(...ex));
+      if (up < ex[k] + HERO_R) p.y += up; else if (k === 0) p.x = b.min.x - HERO_R; else if (k === 1) p.x = b.max.x + HERO_R; else if (k === 2) p.z = b.min.z - HERO_R; else p.z = b.max.z + HERO_R;
+    }
+  }
+}
 // 不能游出海谷、鑽進海底或衝出水面
 function bound() {
-  const p = swim.pos, d = distPath(p.x, p.z);
-  if (d > MAX_D) {
+  const p = swim.pos, d = distPath(p.x, p.z), td = trenchD(p.x, p.z);
+  if (d > MAX_D && td > TR.W && td - TR.W < d - MAX_D) {   // 在海溝這一側：推回海溝裡
+    const e = 0.5, gx = (trenchD(p.x + e, p.z) - trenchD(p.x - e, p.z)) / (2 * e), gz = (trenchD(p.x, p.z + e) - trenchD(p.x, p.z - e)) / (2 * e), gl = Math.hypot(gx, gz) || 1;
+    p.x -= gx / gl * (td - TR.W); p.z -= gz / gl * (td - TR.W);
+  } else if (d > MAX_D && td > TR.W) {
     const e = 0.5, gx = (distPath(p.x + e, p.z) - distPath(p.x - e, p.z)) / (2 * e), gz = (distPath(p.x, p.z + e) - distPath(p.x, p.z - e)) / (2 * e), gl = Math.hypot(gx, gz) || 1;
     p.x -= gx / gl * (d - MAX_D); p.z -= gz / gl * (d - MAX_D);
   }
+  if (!Q.has('noclip')) collide(p);
   p.y = Math.min(SURF - 3, Math.max(seabed(p.x, p.z) + 1.3, p.y));
 }
 
 // ---------- 任務 ----------
 function startTask(i) {
-  stationIdx = i; mode = 'task'; waitT = 0; doneT = -1;
+  recordFree();   // 游過來路上做的幾下先記進紀錄，不然離開任務時會被清掉
+  stationIdx = i; mode = 'task'; waitT = 0; doneT = -1; taskRing = ring.connected;
   const s = STATIONS[i], m = MOVES[s.move];
   const away = swim.pos.clone().sub(s.tp).setY(0); if (away.lengthSq() < 0.01) away.set(0, 0, 1);
   s.stand = s.tp.clone().addScaledVector(away.normalize(), s.kind === 'gate' ? 10 : s.kind === 'fish' ? 4.5 : 3.5);
   s.stand.y = Math.max(s.tp.y - 0.6, seabed(s.stand.x, s.stand.z) + 1.5);
-  lastDone = 0; hintT = 0; hint(`<b>${s.name}</b>　${s.hint}<span class="skip">按手把按鍵或空白鍵 先離開</span>`);
+  lastDone = 0; hintT = 0; hint(`<b>${s.name}</b>　${s.hint}<span class="skip">按手把 X 或空白鍵 隨時離開</span>`);
   if (s.reset) s.reset();
   s.logged = null;
   coach.setMove(m); coach.setActive(true);
@@ -1616,7 +1963,8 @@ function record() {
   const e = LOG.get(s.move) || { sets: 0, reps: 0, holdSec: 0, kg: [] };
   if (!lg.n) e.sets++;
   e.reps += n - lg.n; e.holdSec += cs.holdSec - lg.hold; LOG.set(s.move, e);
-  if (cs.driven) { e.kg.push(...reps.slice(lg.kg)); lg.kg = reps.length; }
+  if (!cs.driven && MOVES[s.move].type === 'str') e.auto = (e.auto || 0) + n - lg.n;   // 沒接環：教練照節奏自動數的，不是玩家真的做的，結算要標出來
+  if (reps.length > lg.kg) { e.kg.push(...reps.slice(lg.kg)); lg.kg = reps.length; }   // 不看 cs.driven：做到一半手把斷線時，斷線前量到的 kg 也要記
   lg.n = n; lg.hold = cs.holdSec;
 }
 function complete() {
@@ -1630,7 +1978,7 @@ function complete() {
   if (s.kind === 'clam') msg = `撬開了！拿到大珍珠 <b>+${gain}</b>`;
   if (game.stations % 2 === 0 && game.friends < FRIENDS.length) { addFriend(); msg += `<br>${FRIENDS[game.friends - 1].name}加入了你的隊伍`; }
   if (s.kind !== 'gate' && !gateLocked()) msg += '<br>任務都完成了，去打開<b>亞特蘭提斯之門</b>！';
-  toast(msg);
+  toast(msg); sfx.complete();
   doneT = 0;
 }
 // 跳到第 i 個任務旁邊（?view、N 鍵；測試和拍片用）
@@ -1649,7 +1997,7 @@ function steerTxt() {
   if (ring.lost) return '\n健身環沒有訊號';
   const r = steer.raw || [0, 0, 0], rawTxt = Q.has('debug') ? `\n手把 x ${r[0].toFixed(2)}  y ${r[1].toFixed(2)}  z ${r[2].toFixed(2)}` : '';   // 除錯用：手把加速度計原始值（G），?debug 才顯示
   const off = `（偏 ${Math.round(steer.off || 0)}°${steer.cal ? '' : '，預設方向'}）` + rawTxt;
-  if (steerHold > 0) return `\n環：出力中，先不轉向${off}`;
+  if (steerHold > 0) return `\n環：出力中，${assist ? '自動沿路線游' : '先不轉向'}${off}`;
   return steer.which === 'rest' ? `\n環：拿正${off}` : `\n環：${STEER_LABEL[steer.which]} ${Math.round(Math.abs(steer.turn || steer.climb) * 100)}%${off}`;
 }
 // ---------- 校正方向：依序擺 5 個姿勢，各停 1.5 秒 ----------
@@ -1665,7 +2013,11 @@ async function calibrate() {
   for (const [i, p] of POSES.entries()) {
     coach.setMove(MOVES[p.move]); coach.setActive(true); calP = p.p ?? (p.key === 'rest' ? 0 : 1); calSide = p.side || 0;
     for (let c = 3; c > 0; c--) { hintT = 0; hint(`校正方向 ${i + 1}/${POSES.length}　<b>${p.say}</b>　${c}`); await wait(1000); }
-    steer.startCapture(); hintT = 0; hint(`校正方向 ${i + 1}/${POSES.length}　<b>${p.label}</b>：停住…`); await wait(1500); steer.capture(p.key, cal);
+    steer.startCapture(); hintT = 0; hint(`校正方向 ${i + 1}/${POSES.length}　<b>${p.label}</b>：停住…`); await wait(1500);
+    if (!steer.capture(p.key, cal)) {   // 這 1.5 秒沒取到任何樣本（視窗被切到背景、手把沒訊號）：整次作廢，保留原本的校正
+      mode = 'free'; setSwimMove(swimMove); document.body.classList.remove('task'); ringUI();
+      toast('校正中斷了（沒讀到手把的資料）<br>請留在這個視窗，再按一次「校正方向」'); return;
+    }
   }
   const bad = steer.finish(cal);
   mode = 'free'; setSwimMove(swimMove); document.body.classList.remove('task'); ringUI();
@@ -1686,8 +2038,8 @@ function forceSummary() {
       if (L.length && R.length) {
         const l = avg(L), r = avg(R), mx = Math.max(l, r, 1), diff = Math.abs(l - r) / mx * 100;
         lines.push(`<b>${m.name}</b>：左手平均 <b>${l.toFixed(1)} kg</b>、右手平均 <b>${r.toFixed(1)} kg</b>，差 <b>${diff.toFixed(0)}%</b>${diff > 15 ? '（差距偏大，弱的一側可以多練）' : '（左右平衡）'}
-<div id="lr"><span>左</span><div class="bar2" style="width:${l / mx * 60}%;background:var(--accent)"></div></div>
-<div id="lr"><span>右</span><div class="bar2" style="width:${r / mx * 60}%;background:var(--gold)"></div></div>`);
+<div class="lr"><span>左</span><div class="bar2" style="width:${l / mx * 60}%;background:var(--accent)"></div></div>
+<div class="lr"><span>右</span><div class="bar2" style="width:${r / mx * 60}%;background:var(--gold)"></div></div>`);
       } else lines.push(`<b>${m.name}</b>：平均每下 <b>${avg(k).toFixed(1)} kg</b> × ${k.length} 下`);
     } else lines.push(`<b>${m.name}</b>：平均每下 <b>${avg(k).toFixed(1)} kg${star}</b> × ${k.length} 下`);
   }
@@ -1704,12 +2056,12 @@ function endGame() {
     const m = MOVES[k];
     const kk = e.kg.length ? e.kg.map(r => r.kg) : null, star = e.kg.some(r => r.pulled) ? '*' : '';
     const force = kk ? `平均 ${avg(kk).toFixed(1)}${star}／最大 ${Math.max(...kk).toFixed(1)}${star}` : '—';
-    return `<tr><td>${m.name}</td><td>${m.type === 'hold' ? '伸展' : '強化'}</td><td>${m.muscles}</td><td>${e.sets}</td><td>${m.type === 'hold' ? `${e.reps} 次・停住 ${Math.round(e.holdSec)} 秒` : `${e.reps} 下`}</td><td>${force}</td></tr>`;
+    return `<tr><td>${m.name}</td><td>${m.type === 'hold' ? '伸展' : '強化'}</td><td>${m.muscles}</td><td>${e.sets}</td><td>${m.type === 'hold' ? `${e.reps} 次・停住 ${Math.round(e.holdSec)} 秒` : `${e.reps} 下${e.auto ? `（${e.auto} 下沒接環，是自動數的）` : ''}`}</td><td>${force}</td></tr>`;
   }).join('');
   $('sumForce').innerHTML = forceSummary();
   const total = [...LOG.values()].reduce((a, e) => a + e.reps, 0);
   $('sumTable').innerHTML = rows ? `<tr><th>動作</th><th>類型</th><th>練到的肌肉</th><th>組數</th><th>次數</th><th>出力 kg</th></tr>${rows}` : '<tr><td>今天還沒有做完任何一下，下次見！</td></tr>';
-  $('sumFoot').innerHTML = `運動時間 <b>${Math.floor(playT / 60)} 分 ${Math.round(playT % 60)} 秒</b>　共 <b>${total}</b> 下　完成任務 <b>${solvedN()}</b> / ${STATIONS.length}　小魚 <b>${game.fish}</b> 隻　珍珠 <b>${game.pearls}</b> 顆　同伴 <b>${game.friends}</b> 群`;
+  $('sumFoot').innerHTML = `運動時間 <b>${Math.floor(playT / 60)} 分 ${Math.floor(playT % 60)} 秒</b>　共 <b>${total}</b> 下　完成任務 <b>${solvedN()}</b> / ${STATIONS.length}　小魚 <b>${game.fish}</b> 隻　珍珠 <b>${game.pearls}</b> 顆　同伴 <b>${game.friends}</b> 群`;
   document.body.classList.add('ended');
 }
 function resume() {
@@ -1725,15 +2077,21 @@ $('again').onclick = () => location.reload();
 addEventListener('keydown', e => {
   if (e.repeat && e.code !== 'Tab') return;
   const c = e.code;
-  if (c === 'Space' && mode === 'task' && doneT < 0) endTask();
+  if (c === 'Space' && mode === 'task') endTask();
+  if (c === 'Enter' && mode === 'free' && offer) startTask(STATIONS.indexOf(offer));
   if (c === 'KeyN' && mode !== 'end' && mode !== 'cal') { const nt = nearestTask(); if (nt) jumpTo(STATIONS.indexOf(nt)); }
   if (c === 'KeyE' || c === 'Escape') mode === 'end' ? resume() : endGame();
   if (c === 'KeyF') fast = !fast;
+  if (c === 'KeyG') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); }   // 全螢幕開關
   if (c === 'KeyH') document.body.classList.toggle('nohud');
+  if (c === 'KeyM') toast(sfx.toggle() ? '音效開' : '音效關');
   if (c === 'KeyK') document.body.classList.toggle('showkeys');
   if (c === 'Tab') { e.preventDefault(); if (mode === 'free' && !e.repeat) nextSwimMove(); }
-  if (c === 'KeyZ') { ring.zero(); toast('健身環已歸零'); }
-  if (c === 'KeyT' || c === 'KeyY') { steer.flip(c === 'KeyT' ? 't' : 'y'); toast(c === 'KeyT' ? '左右轉向對調了' : '上升下潛對調了'); }
+  if (c === 'KeyZ') { ring.zero(); steer.center(); toast('健身環已歸零、方向盤正中重設'); }
+  if (c === 'KeyT' || c === 'KeyY') {
+    if (steer.cal) toast('已經校正過方向，對調沒有作用<br>方向不對請按右上「重新校正方向」');   // 對調只對沒校正時的預設方向有效
+    else { steer.flip(c === 'KeyT' ? 't' : 'y'); toast(c === 'KeyT' ? '左右轉向對調了' : '上升下潛對調了'); }
+  }
 });
 // ---------- 同伴：每完成兩站，多一群小動物跟著人魚游 ----------
 const FRIENDS = [
@@ -1798,10 +2156,17 @@ function updateCamera(dt, hp, fwd) {
 }
 
 // ---------- 建置 ----------
-buildSeabed(); scatterRocks(); kelp(); corals(); ruinsAlongRoute(); fishes(); shark(); godRays(); marineSnow(); surface();
+buildSeabed(); buildTrench(); scatterRocks(); kelp(); corals(); ruinsAlongRoute(); fishes(); reefFish(); shark(); godRays(); marineSnow(); surface(); trench();
 stationFish(ST('fish')); stationShark(ST('shark')); stationCurrent(ST('current')); stationTemple(ST('temple')); stationGate(ST('gate'));
 for (const s of STATIONS) if (!s.set) ({ lantern: stationLantern, clam: stationClam, geyser: stationGeyser })[s.kind](s);
 mermaid();
+// 建築的碰撞外形：直立的圓東西（石柱、圓形基座）當圓柱，其他（牆、倒下的柱子）當方盒
+for (const m of SOLID_MESHES) {
+  m.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(m), sz = b.getSize(new THREE.Vector3()), w = Math.max(sz.x, sz.z);
+  const round = Math.abs(sz.x - sz.z) < 0.12 * w;
+  OBST.solids.push({ b, c: b.getCenter(new THREE.Vector3()), round, r: w / 2 * (sz.y > w * 1.5 ? 0.75 : 1) });   // 細長的是石柱：柱身比柱頭柱腳細，半徑縮一點
+}
 scene.traverse(o => { if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.5; });
 // 每個任務的位置（人魚要游到這附近）：魚群在半空、神殿任務在圓頂金環旁、城門在門中間，其他在機關旁邊
 function taskPoint(s) {
@@ -1813,6 +2178,29 @@ function taskPoint(s) {
   return s.focus.clone().add(new THREE.Vector3(0, 0.6, 0));
 }
 for (const s of STATIONS) s.tp = taskPoint(s);
+for (const s of STATIONS) { let bd = 1e9; PS.forEach((q, i) => { const d = (q.x - s.tp.x) ** 2 + (q.z - s.tp.z) ** 2; if (d < bd) { bd = d; s.pi = i; } }); }   // 任務點在路線上的位置（自動沿路線用）
+// ---- 任務光束：每個還沒做的任務點有一道從海底到水面的柔光（像水面照下來的光），任務點的高度最亮、有一團柔光；
+// 遠遠就看得到要往哪游、要游多高。做完就消失；城門還鎖著時是灰藍色
+// 光束是一片永遠面向鏡頭的長條，左右邊緣柔化（不是實心圓柱，那樣看起來像一根棍子）
+const GLOW_TEX = canvasTex(128, (g, n) => { const gr = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, n, n); });
+const BEACONS = STATIONS.map(s => {
+  const g = new THREE.Group(), floor = seabed(s.tp.x, s.tp.z), H = SURF - floor;
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+    uniforms: { uTime: U.uTime, uY: { value: s.tp.y }, uOp: { value: 0.2 }, uCol: { value: new THREE.Color(0xffe2a8) } },
+    vertexShader: 'varying vec2 vUv; varying float vY; void main(){ vUv = uv; vec4 wp = modelMatrix*vec4(position,1.); vY = wp.y; gl_Position = projectionMatrix*viewMatrix*wp; }',
+    fragmentShader: `uniform float uTime, uY, uOp; uniform vec3 uCol; varying vec2 vUv; varying float vY;
+      void main(){ float e = 1. - abs(vUv.x*2. - 1.); float a = e*e*e;                       // 左右邊緣柔化
+        float v = .22 + .78*exp(-pow((vY - uY)/5., 2.));                                    // 任務點的高度最亮
+        float sh = .82 + .18*sin(uTime*1.3 + vY*.35);                                        // 輕輕流動
+        gl_FragColor = vec4(uCol, a*v*sh*uOp); }`,
+  });
+  const beam = new THREE.Mesh(new THREE.PlaneGeometry(3.2, H), mat); beam.position.set(s.tp.x, floor + H / 2, s.tp.z);
+  const smat = new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xffe2a8, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  const mark = new THREE.Sprite(smat); mark.position.copy(s.tp); mark.scale.setScalar(3.2);
+  g.add(beam, mark); scene.add(g);
+  return { s, g, mat, smat, beam, mark };
+});
 { const p = curve.getPointAt(0.01), t = curve.getTangentAt(0.01); swim.pos.copy(p); swim.yaw = Math.atan2(t.x, t.z); swim.fwd.set(Math.sin(swim.yaw), 0, Math.cos(swim.yaw)); }
 setSwimMove(0);
 if (Q.has('view')) jumpTo(Math.min(STATIONS.length, Math.max(1, +Q.get('view'))) - 1);
@@ -1839,9 +2227,11 @@ function step(dt) {
     if (doneT >= 0) { doneT += dt; if (auto && doneT > 2.5) { if (s.kind === 'gate') { endTask(); endGame(); } else endTask(); } }
   } else if (mode === 'cal') steer.sample();
   if (mode !== 'end') playT += dt;
+  sfx.update(dt, mode === 'free' ? swim.real || 0 : 0, mode === 'free' ? swim.vy : 0);
   const hp = swim.pos.clone(), fwd = swim.fwd.clone(), yaw = swim.yaw;
   hp.y += Math.sin(simT * 1.3) * 0.15;
-  hero.position.copy(hp);
+  hero.position.copy(hp); U.uHero.value.copy(hp).y += 0.3;
+  if (mode === 'task' || mode === 'cal') U.uHeroB.value.copy(hp).y -= 2.2; else U.uHeroB.value.copy(hp).addScaledVector(fwd, -2.4);   // 尾巴那一端：游泳時在後面，直立時在下面
   // 做任務、校正時身體立起來（看得到跟著教練做的動作）；自由游時身體平的，上下游時頭跟著抬或低
   const upright = mode === 'task' || mode === 'cal';
   mer.pitch = lerp(mer.pitch || 0, upright ? (mer.rig ? 1.2 : 0.5) : 0, 0.04);
@@ -1851,6 +2241,13 @@ function step(dt) {
   updateCamera(dt, hp, fwd);
   camFollow.position.set(camera.position.x, 0, camera.position.z);
   sun.position.copy(hp).addScaledVector(LIGHT_DIR, 80); sun.target.position.copy(hp);
+  {
+    const td = trenchD(hp.x, hp.z), deep = smooth(-12, -40, hp.y) * (1 - smooth(TR.OUT, TR.OUT + 12, td));   // 0 平常 ~ 1 海溝深處
+    FOG.copy(FOG0).lerp(FOG_DEEP, deep * 0.94); scene.fog.density = lerp(0.026, 0.034, deep);
+    sun.intensity = 2.6 * (1 - 0.92 * deep); hemi.intensity = 1.6 * (1 - 0.5 * deep);
+    if (mode === 'free' && !TR.seen && td < TR.OUT) { TR.seen = true; hint('旁邊有一道<b>海溝</b>，往下潛可以進去探險', 5); }
+    if (mode === 'free' && !TR.found && TR.end && hp.distanceTo(TR.end) < 10) { TR.found = true; game.pearls += 5; sfx.complete(); toast('找到海溝最深處的紫水晶<br>珍珠 +5'); }
+  }
   // 雪花粒子跟著鏡頭循環
   const cp = camera.position;
   for (let i = 0; i < snowPos.length; i += 3) {
@@ -1870,13 +2267,23 @@ function step(dt) {
   ST('current').flow = lerp(ST('current').flow, active && st.kind === 'current' ? 1 : 0, 0.03);
   const fs = ST('fish').school; if (fs) { fs.hero = hp; fs.pull = hp.clone().add(fwd.clone().multiplyScalar(1.5)); fs.pullK = active && st.kind === 'fish' ? cs.p * 0.6 : 0; }
   if (GATE) GATE.power = lerp(GATE.power, GATE.target, dt * 0.8);
+  { const locked = gateLocked();
+    for (const b of BEACONS) {
+      b.g.visible = !b.s.solved && !(active && b.s === st);   // 正在做的那個任務先藏起來，不擋畫面
+      if (!b.g.visible) continue;
+      const lock = b.s.kind === 'gate' && locked, far = Math.min(1, Math.max(0.3, 1.25 - swim.pos.distanceTo(b.s.tp) / 150));
+      const col = lock ? 0x7f9aa6 : 0xffe2a8, pulse = 0.85 + 0.15 * Math.sin(simT * 2.2);
+      b.mat.uniforms.uCol.value.set(col); b.mat.uniforms.uOp.value = (lock ? 0.1 : 0.22) * far;
+      b.beam.rotation.y = Math.atan2(camera.position.x - b.s.tp.x, camera.position.z - b.s.tp.z);   // 光束面向鏡頭
+      b.smat.color.set(col); b.smat.opacity = (lock ? 0.2 : 0.5) * far * pulse; b.mark.scale.setScalar(3.2 * pulse);
+    } }
   for (const g of GLOWS) g.m.emissiveIntensity = g.base * (0.75 + 0.25 * Math.sin(simT * g.sp));
   for (const f of ANIM) f(simT);
   updateSchools(simT); updateCrew(simT, hp);
   for (const s of STATIONS) if (s.fx) s.fx(dt, simT, active && s === st, cs.p, cs.done / cs.reps);
   grade.uniforms.uLetter.value = lerp(grade.uniforms.uLetter.value, 0, dt * 3);
   if (mode === 'cal') coach.setDrive({ p: calP, fix: calP, side: calSide, done: 0, phase: 'effort' });
-  else if (ring.connected) { drive.p = ring.level(); drive.done = mode === 'free' ? freeReps.length : reps.length; drive.phase = ring.phase; coach.setDrive(drive); }
+  else if (ring.connected || (mode === 'task' && taskRing)) { drive.p = ring.connected ? ring.level() : 0; drive.done = mode === 'free' ? freeReps.length : reps.length; drive.phase = ring.connected ? ring.phase : 'rest'; coach.setDrive(drive); }
   else if (mode === 'free') coach.setDrive({ p: 0, done: 0, phase: 'rest' });   // 沒接環：教練照節奏示範，但不會自己算次數
   else if (Q.has('pose')) coach.setDrive({ p: +Q.get('pose'), done: 0, phase: 'effort' });   // 截圖用：把人魚固定在動作的某個進度
   else coach.setDrive(null);
@@ -1887,7 +2294,7 @@ function step(dt) {
   ui.mname.textContent = cs.move.name; ui.muscle.textContent = cs.move.muscles;
   ui.rep.textContent = active ? `${cs.rep} / ${cs.reps}` : mode === 'free' ? `${freeReps.length} / ${cs.reps}` : '— / —';
   ui.cue.textContent = active || mode === 'free' ? cs.cue : mode === 'cal' ? '照著做，停住' : '';
-  ui.ctag.textContent = mode === 'free' ? '往前游的動作　按手把按鍵換下一個' : mode === 'cal' ? '校正方向' : '教練示範';
+  ui.ctag.textContent = mode === 'free' ? '往前游的動作　按手把 Y 換下一個' : mode === 'cal' ? '校正方向' : '教練示範';
   ui.pearls.textContent = game.pearls;
   ui.prog.textContent = `任務 ${solvedN()} / ${STATIONS.length}`;
   ui.bar.style.width = (active || mode === 'free' ? cs.p * 100 : 0) + '%';
@@ -1907,8 +2314,9 @@ function render() {
 }
 const pre = +(Q.get('t') || 0);
 for (let k = 0; k < pre * 30; k++) step(1 / 30);
-document.body.classList.add('ready');
-window.__ready = true; window.__swim = swim;
+// 載入畫面等人魚模型載完才淡出（最多等 8 秒），不然一開始畫面上沒有主角
+Promise.race([mer.loaded, wait(8000)]).then(() => document.body.classList.add('ready'));
+window.__ready = true; window.__swim = swim; window.__obst = OBST; window.__schools = SCHOOLS; window.__tr = { TR, trenchPoint, seabed, speedOf };
 // 重拍 demo 用：腳本切換往前游的動作、開始重播出力、結束顯示結算
 window.__demo = {
   move(key) { recordFree(); setSwimMove(SWIM_MOVES.indexOf(key)); hint(`換成「<b>${MOVES[key].name}</b>」`, 1.6); },
